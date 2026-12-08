@@ -1,0 +1,1310 @@
+# VDS Dryer — двухкамерная сушилка филамента Flashforge Creator 5 VDS.
+# Частично по документации из https://gitlab.com/parallel-7/flashforge-api-docs/-/wikis/Creator-5-VDS-Drying-Box
+#
+
+import json
+import logging
+import re
+import serial
+import threading
+import time
+import urllib.request
+
+#
+TEMP_MIN, TEMP_MAX = 45, 85
+TIME_MIN, TIME_MAX = 60, 2880
+HUM_MIN, HUM_MAX = 5, 95
+PRESET_MIN, PRESET_MAX = 1, 3
+
+CH_A, CH_B, CH_BOTH = 0, 1, 2
+
+STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
+
+SENSOR_MIN_TEMP, SENSOR_MAX_TEMP = -50.0, 200.0
+
+CFG_LEN = 10          # чисел в блоке M22 / M21
+CHAMBER_FIELDS = 11   # чисел в блоке камеры M14
+PRESET_OFFSET = 4     # индекс первого пресета в конфигурации
+
+# Только %-форматирование. .format() съедает фигурные скобки квантификатора {11}.
+M14_RE = re.compile(
+    r"M14 ok\.\s*\d+\s*A:\s*((?:-?\d+\s*){%d})B:\s*((?:-?\d+\s*){%d})"
+    % (CHAMBER_FIELDS, CHAMBER_FIELDS)
+)
+
+M22_RE = re.compile(r"M22 ok\.\s*((?:-?\d+\s*){%d})" % CFG_LEN)
+
+# Порядок полей M14 согласно спецификации (поля 1..11).
+FIELD_NAMES = (
+    'internal',          # 1: внутренний run-state, игнорируется
+    'state',             # 2: 0=выкл, 1=по влажности, 2=по таймеру
+    'humidity',          # 3: относительная влажность, %
+    'temperature',       # 4: текущая температура, °C
+    'remaining_min',     # 5: остаток времени, мин
+    'humidity_mode',     # 6: авторежим влажности включён
+    'cumulative_min',    # 7: суммарная наработка, мин
+    'fault_humidity',    # 8: ошибка датчика влажности
+    'fault_thermistor',  # 9: обрыв/КЗ термистора (T читается 0)
+    'fault_overtemp',    # 10: перегрев > 99.99 °C
+    'fault_fan',         # 11: ошибка вентилятора
+)
+
+FAULT_KEYS = (
+    ('fault_humidity',   "датчик влажности"),
+    ('fault_thermistor', "термистор"),
+    ('fault_overtemp',   "перегрев >100°C"),
+    ('fault_fan',        "вентилятор"),
+)
+
+CHAMBERS = (('a', 'A'), ('b', 'B'))
+
+MOONRAKER_URL = "http://127.0.0.1:7125"
+FLUIDD_CATEGORY_NAME = "VDS Dryer"
+FLUIDD_CATEGORY_ID = "vds-dryer-cat-01"
+
+
+def _hms(minutes):
+    h, m = divmod(minutes, 60)
+    if h and m:
+        return "%d ч %02d мин" % (h, m)
+    if h:
+        return "%d ч" % h
+    return "%d мин" % m
+
+
+#
+_CH_HINT = "CHAMBER: 0/AB=Обе, 1/A=Камера A, 2/B=Камера B"
+
+COLOR_START  = '#4caf50'
+COLOR_STOP   = '#ff5252'
+COLOR_PAUSE  = '#ffa726'
+COLOR_INFO   = '#29b6f6'
+COLOR_DEBUG  = '#A5A5A5'
+COLOR_DANGER = '#d32f2f'
+
+MACRO_SPECS = (
+    ('VDS_START',
+     "Запуск сушки (%s)" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{% set temp = params.TEMP|default(printer.vds_dryer.default_temp) %}\n"
+     "{% set mins = params.MINS|default(printer.vds_dryer.default_time) %}\n"
+     "{cmd} CHAMBER={ch} TEMP={temp} MINS={mins}",
+     COLOR_START),
+
+    ('VDS_START_PRESET',
+     "Запуск сушки по пресету (PRESET: 1..3 | %s)" % _CH_HINT,
+     "{% set p = params.PRESET|default(1) %}\n"
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{cmd} PRESET={p} CHAMBER={ch}",
+     COLOR_START),
+
+    ('VDS_STOP',
+     "Остановка сушки (%s)" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{cmd} CHAMBER={ch}",
+     COLOR_STOP),
+
+    ('VDS_PAUSE',
+     "Пауза сушки (%s)" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{cmd} CHAMBER={ch}",
+     COLOR_PAUSE),
+
+    ('VDS_HUMIDITY_MODE',
+     "Авторежим по влажности (%s | ENABLE: 0/1). ENABLE=0 также останавливает камеру" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{% set en = params.ENABLE|default(1) %}\n"
+     "{cmd} CHAMBER={ch} ENABLE={en}"),
+
+    ('VDS_SET_HUMIDITY_LIMITS',
+     "Пороги авто-осушения в % (THRESHOLD=порог старта, TARGET=целевая влажность)",
+     "{% set th = params.THRESHOLD|default(printer.vds_dryer.dehumidification_threshold) %}\n"
+     "{% set tg = params.TARGET|default(printer.vds_dryer.target_humidity) %}\n"
+     "{cmd} THRESHOLD={th} TARGET={tg}"),
+
+    ('VDS_SET_PRESET',
+     "Изменить встроенный пресет (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)",
+     "{% set p = params.PRESET|default(1) %}\n"
+     "{% set t = params.TEMP|default(55) %}\n"
+     "{% set m = params.MINS|default(480) %}\n"
+     "{cmd} PRESET={p} TEMP={t} MINS={m}"),
+
+    ('VDS_STATUS',
+     "Показать текущий статус сушилки",
+     "{cmd}",
+     COLOR_INFO),
+
+    ('VDS_REMAINING',
+     "Показать оставшееся время сушки (%s)" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{cmd} CHAMBER={ch}",
+     COLOR_INFO),
+
+    ('VDS_CHECK_PREPRINT',
+     "Проверка влажности перед печатью (%s)" % _CH_HINT,
+     "{% set ch = params.CHAMBER|default('0') %}\n"
+     "{cmd} CHAMBER={ch}",
+     COLOR_INFO),
+
+    ('VDS_GET_CONFIG',
+     "Прочитать пороги и пресеты из памяти сушилки",
+     "{cmd}"),
+
+    ('VDS_CLEAR_COUNTERS',
+     "Сбросить счетчики наработки сушилки",
+     "{cmd}",
+     COLOR_PAUSE),
+
+    ('VDS_FAN',
+     "Управление вентиляторами (ENABLE: 0/1)",
+     "{% set en = params.ENABLE|default(1) %}\n"
+     "{cmd} ENABLE={en}"),
+
+    ('VDS_RAW',
+     "Отправить сырую команду и показать ответ (отладка)",
+     '{% set c = params.CMD|default("M14") %}\n'
+     '{cmd} CMD="{c}"',
+     COLOR_DEBUG),
+
+    ('VDS_FACTORY_RESET',
+     "Сброс сушилки к заводским настройкам (CONFIRM=YES)",
+     "{% set c = params.CONFIRM|default('NO') %}\n"
+     "{cmd} CONFIRM={c}",
+     COLOR_DANGER)
+)
+
+
+# Виртуальный датчик
+class VdsVirtualSensor:
+    def __init__(self, name):
+        self.name = name
+        self.temp = 0.0
+        self.humidity = None
+        self.min_temp = SENSOR_MIN_TEMP
+        self.max_temp = SENSOR_MAX_TEMP
+        self._callback = None
+        self._status_patched = set()
+
+    def setup_minmax(self, min_temp, max_temp):
+        self.min_temp = min_temp
+        self.max_temp = max_temp
+
+    def setup_callback(self, cb):
+        self._callback = cb
+        self._patch_owner_status(cb)
+
+    def _patch_owner_status(self, cb):
+        """Добавляет влажность в get_status."""
+        owner = getattr(cb, '__self__', None)
+
+        if owner is None or not hasattr(owner, 'get_status'):
+            return
+        
+        if id(owner) in self._status_patched:
+            return
+
+        orig_get_status = owner.get_status
+
+        def get_status_with_humidity(eventtime, orig=orig_get_status, s=self):
+            res = orig(eventtime)
+            if s.humidity is not None:
+                res['humidity'] = round(s.humidity, 1)
+            return res
+
+        owner.get_status = get_status_with_humidity
+        self._status_patched.add(id(owner))
+
+    def get_report_time_delta(self):
+        return 2.0
+
+    def get_temp(self, eventtime):
+        return self.temp, 0.0
+
+    def update_values(self, temp_value, eventtime, humidity_value=None):
+        self.temp = float(temp_value)
+
+        if humidity_value is not None:
+            self.humidity = float(humidity_value)
+
+        if self._callback is not None:
+            self._callback(eventtime, self.temp)
+
+
+# Runtime-макрос (аналог [gcode_macro ...] без записи на диск)
+class VdsRuntimeGCodeMacro:
+    def __init__(self, printer, config, name, description, script):
+        self.printer = printer
+        self.name = name
+        self.alias = name.upper()
+        self.description = description
+        self.variables = {}
+        self.in_script = False
+
+        self.gcode = printer.lookup_object('gcode')
+
+        gcode_macro = printer.load_object(config, 'gcode_macro')
+        sub_config = config.getsection('gcode_macro ' + name)
+        self.template = gcode_macro.load_template(sub_config, 'gcode', script)
+
+        self.gcode.register_command(self.alias, self.cmd, desc=description)
+
+    def get_status(self, eventtime=None):
+        return dict(self.variables)
+
+    def cmd(self, gcmd):
+        if self.in_script:
+            raise gcmd.error("Macro %s called recursively" % self.alias)
+
+        kwparams = dict(self.variables)
+        kwparams.update(self.template.create_template_context())
+        kwparams['params'] = gcmd.get_command_parameters()
+        kwparams['rawparams'] = gcmd.get_raw_command_parameters()
+
+        self.in_script = True
+        try:
+            self.template.run_gcode_from_command(kwparams)
+        finally:
+            self.in_script = False
+
+
+#
+class VdsDryer:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object('gcode')
+
+        self._load_config(config)
+        self._init_state()
+        self._register_commands()
+        self._register_runtime_macros(config)
+
+        if self.enable_sensors:
+            self._register_virtual_sensors(config)
+
+        self._fluidd_synced = False
+        if self.sync_fluidd_category:
+            self._fluidd_synced = self._sync_fluidd_category(timeout=1.5)
+
+        self.printer.register_event_handler("klippy:ready", self._handle_ready)
+        self.printer.register_event_handler("klippy:disconnect", self._handle_disconnect)
+
+    def _load_config(self, config):
+        self.serial_port = config.get('serial', '/dev/ttyS3')
+        self.baudrate = config.getint('baud', 115200)
+        self.poll_interval = config.getfloat('poll_interval', 5.0, minval=1.0)
+        self.timeout = config.getfloat('timeout', 2.0, minval=0.5)
+
+        self.default_temp = config.getint('default_temp', 55, minval=TEMP_MIN, maxval=TEMP_MAX)
+        self.default_time = config.getint('default_time', 240, minval=TIME_MIN, maxval=TIME_MAX)
+
+        th = config.getfloat('dehumidification_threshold', None, minval=HUM_MIN, maxval=HUM_MAX)
+        tg = config.getfloat('target_humidity', None, minval=HUM_MIN, maxval=HUM_MAX)
+
+        self.cfg_hum_threshold = int(round(th)) if th is not None else None
+        self.cfg_hum_target = int(round(tg)) if tg is not None else None
+
+        self.enable_sensors = config.getboolean('enable_virtual_sensors', True)
+
+        self.tg_notify = config.getboolean('telegram_notify', True)
+        self.tg_macro = config.get('telegram_macro', 'TGNOTIFY')
+        self.preprint_tg_warn = config.getboolean('preprint_telegram_warn', False)
+        self.tg_progress_interval = config.getint('telegram_progress_interval', 30, minval=0)
+
+        self.sync_fluidd_category = config.getboolean('sync_fluidd_category', True)
+
+    def _init_state(self):
+        self.lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._worker_sem = threading.BoundedSemaphore(4)
+
+        self.serial = None
+        self.firmware_version = "unknown"
+        self.poll_timer = None
+
+        self.status = {
+            'connected': False,
+            'data_valid': False,
+            'dehumidification_threshold': 50,
+            'target_humidity': 30,
+            'chamber_a': self._empty_chamber(),
+            'chamber_b': self._empty_chamber(),
+        }
+
+        self.sensors = {}
+        self.runtime_macros = {}
+
+        self._missed_polls = 0
+        self._last_conn_state = None
+        self._open_error_logged = False
+
+        self._last_progress_notify = {'a': 0.0, 'b': 0.0}
+        self._prev_state = {'a': None, 'b': None}
+        self._prev_faults = {'a': 0, 'b': 0}
+
+    @staticmethod
+    def _empty_chamber():
+        return {
+            'state': STATE_OFF,
+            'humidity': 0,
+            'temperature': 0,
+            'remaining_min': 0,
+            'humidity_mode': 0,
+            'cumulative_min': 0,
+            'fault_humidity': 0,
+            'fault_thermistor': 0,
+            'fault_overtemp': 0,
+            'fault_fan': 0,
+        }
+
+    def _set_connected(self, value):
+        with self._state_lock:
+            self.status['connected'] = bool(value)
+
+    def _is_connected(self):
+        with self._state_lock:
+            return self.status['connected']
+
+    def _snapshot(self):
+        with self._state_lock:
+            return {
+                'connected': self.status['connected'],
+                'data_valid': self.status['data_valid'],
+                'dehumidification_threshold': self.status['dehumidification_threshold'],
+                'target_humidity': self.status['target_humidity'],
+                'chamber_a': dict(self.status['chamber_a']),
+                'chamber_b': dict(self.status['chamber_b']),
+            }
+
+    def get_status(self, eventtime):
+        snap = self._snapshot()
+        snap['firmware'] = self.firmware_version
+        snap['default_temp'] = self.default_temp
+        snap['default_time'] = self.default_time
+        return snap
+
+    #
+    def _register_commands(self):
+        for name, _desc, _body, *_rest in MACRO_SPECS:
+            self.gcode.register_command('_' + name, getattr(self, 'cmd_' + name))
+
+    def _register_runtime_macros(self, config):
+        """Создаёт публичные макросы [gcode_macro VDS_...] в памяти, без записи на диск."""
+        fileconfig = config.fileconfig
+        self.printer.load_object(config, 'gcode_macro')
+
+        for name, desc, body, *_rest in MACRO_SPECS:
+            obj_name = 'gcode_macro ' + name
+
+            if '{cmd}' not in body:
+                raise ValueError("VDS: в теле макроса %s нет маркера {cmd}" % name)
+
+            body = body.replace('{cmd}', '_' + name)
+
+            if self.printer.lookup_object(obj_name, None) is not None:
+                raise self.printer.config_error("VDS: макрос %s уже существует." % name)
+
+            if not fileconfig.has_section(obj_name):
+                fileconfig.add_section(obj_name)
+
+            fileconfig.set(obj_name, 'description', desc)
+            fileconfig.set(obj_name, 'gcode', body)
+
+            sub_config = config.getsection(obj_name)
+
+            sub_config.get('description', desc)
+            sub_config.get('gcode', body)
+
+            macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
+
+            self.runtime_macros[name] = macro
+            self.printer.add_object(obj_name, macro)
+
+    #
+    def _register_virtual_sensors(self, config):
+        pheaters = self.printer.load_object(config, 'heaters')
+        fileconfig = config.fileconfig
+
+        for key, display_name in (('a', 'VDS_Chamber_A'), ('b', 'VDS_Chamber_B')):
+            sensor = VdsVirtualSensor(display_name)
+            self.sensors['vds_' + key] = sensor
+
+            pheaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
+
+            section = 'temperature_sensor ' + display_name
+
+            if fileconfig.has_section(section):
+                continue
+
+            fileconfig.add_section(section)
+            fileconfig.set(section, 'sensor_type', display_name)
+            fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
+            fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
+
+            self.printer.load_object(config, section)
+
+    #
+    def _run_async(self, fn, on_error=None):
+        def wrapper():
+            try:
+                fn()
+            except self.gcode.error as e:
+                if on_error is not None:
+                    on_error(str(e))
+                else:
+                    self._notify_async(str(e), is_error=True)
+            except Exception as e:
+                logging.exception("VDS Dryer: ошибка асинхронной операции")
+                text = "VDS: внутренняя ошибка: %s" % e
+                if on_error is not None:
+                    on_error(text)
+                else:
+                    self._notify_async(text, is_error=True)
+            finally:
+                self._worker_sem.release()
+
+        if not self._worker_sem.acquire(blocking=False):
+            text = "VDS: слишком много одновременных операций, повторите позже."
+            if on_error is not None:
+                on_error(text)
+            else:
+                self._notify_async(text, is_error=True)
+            return
+
+        threading.Thread(target=wrapper, daemon=True).start()
+
+    @staticmethod
+    def _respond(gcmd, text, is_error=False):
+        if is_error:
+            gcmd.respond_raw("!! " + text)
+        else:
+            gcmd.respond_info(text)
+
+    def _respond_async(self, gcmd, text, is_error=False):
+        if not text:
+            return
+
+        def cb(eventtime):
+            try:
+                self._respond(gcmd, text, is_error=is_error)
+            except Exception:
+                logging.exception("VDS Dryer: ошибка вывода ответа gcode")
+
+        self.reactor.register_async_callback(cb)
+
+    def _notify_async(self, text, is_error=False, telegram=False):
+        if not text:
+            return
+
+        gcode = self.gcode
+        script = self._build_tg_script(text) if telegram else None
+
+        def cb(eventtime):
+            try:
+                self._respond(gcode, text, is_error=is_error)
+
+                if script is not None:
+                    gcode.run_script_from_command(script)
+            except Exception:
+                logging.exception("VDS Dryer: ошибка вывода уведомления")
+
+        self.reactor.register_async_callback(cb)
+
+    def _build_tg_script(self, text):
+        if not self.tg_notify or not text:
+            return None
+
+        safe = (text.replace('\\', '\\\\')
+                    .replace('"', '\\"')
+                    .replace('\n', ' ')
+                    .replace('\r', ' '))
+
+        return '%s MSG="%s"' % (self.tg_macro, safe)
+
+    def _notify(self, text, is_error=False, telegram=True):
+        self._notify_async(text, is_error=is_error, telegram=telegram)
+
+    #
+    def _parse_chamber(self, raw_val):
+        val = str(raw_val).strip().upper().replace(" ", "")
+
+        if val in ('0', 'AB', 'A+B', 'BA', 'B+A', 'ALL', 'BOTH', 'ОБЕ'):
+            return CH_BOTH, "Обе (A+B)"
+        if val in ('1', 'A', 'А'):
+            return CH_A, "A"
+        if val in ('2', 'B', 'В', 'Б'):
+            return CH_B, "B"
+
+        raise self.gcode.error("VDS: некорректная камера '%s'. Допустимо: 0, AB, A+B, 1/A, 2/B" % raw_val)
+
+    def _selected_chambers(self, proto_ch, snap=None):
+        snap = snap if snap is not None else self._snapshot()
+        result = []
+
+        if proto_ch in (CH_A, CH_BOTH):
+            result.append(('a', 'A', snap['chamber_a']))
+        if proto_ch in (CH_B, CH_BOTH):
+            result.append(('b', 'B', snap['chamber_b']))
+
+        return result
+
+    @staticmethod
+    def _get_chamber_faults(ch):
+        faults = [label for field, label in FAULT_KEYS if ch[field]]
+        mask = sum(ch[field] << i for i, (field, _label) in enumerate(FAULT_KEYS))
+        return faults, mask
+
+    def _format_chamber_state(self, ch, include_cumulative=False):
+        state = ch['state']
+        remaining = _hms(ch['remaining_min'])
+
+        if state == STATE_OFF:
+            text = "выключена"
+        elif state == STATE_HUMIDITY:
+            text = "сушка по влажности (осталось %s)" % remaining
+        elif state == STATE_TIMER:
+            text = "сушка по таймеру (осталось %s)" % remaining
+        else:
+            text = "режим %d (осталось %s)" % (state, remaining)
+
+        if include_cumulative:
+            text += " | Наработка: %s" % _hms(ch['cumulative_min'])
+
+        faults, _mask = self._get_chamber_faults(ch)
+        if faults:
+            text += " [ОШИБКА: %s]" % ", ".join(faults)
+
+        return text
+
+    #
+    def _open_serial(self):
+        try:
+            ser = serial.Serial(
+                port=self.serial_port,
+                baudrate=self.baudrate,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                timeout=self.timeout
+            )
+        except Exception as e:
+            with self.lock:
+                self.serial = None
+
+            self._set_connected(False)
+
+            if not self._open_error_logged:
+                logging.error("VDS Dryer: ошибка открытия порта %s: %s", self.serial_port, e)
+                self._open_error_logged = True
+
+            return False
+
+        with self.lock:
+            old = self.serial
+            self.serial = ser
+
+        if old is not None and old is not ser:
+            try:
+                if old.is_open:
+                    old.close()
+            except Exception:
+                pass
+
+        self._set_connected(True)
+        self._open_error_logged = False
+        return True
+
+    def _exchange_once(self, payload, expected_prefix):
+        self.serial.reset_input_buffer()
+        self.serial.write(payload)
+        self.serial.flush()
+
+        raw_line = self.serial.readline()
+        if not raw_line:
+            return None
+
+        line = raw_line.decode('ascii', errors='ignore').strip()
+        return line if expected_prefix in line else None
+
+    def _send_command(self, cmd):
+        payload = (cmd.strip() + "\n").encode('ascii')
+        expected_prefix = cmd.split()[0] + " ok."
+
+        with self.lock:
+            if self.serial is None or not self.serial.is_open:
+                if not self._open_serial():
+                    return None
+
+            for attempt in range(3):
+                try:
+                    line = self._exchange_once(payload, expected_prefix)
+                    if line is not None:
+                        self._set_connected(True)
+                        return line
+
+                except serial.SerialException as e:
+                    if "returned no data" in str(e) and attempt < 2:
+                        time.sleep(0.08)
+                        continue
+
+                    self._set_connected(False)
+                    logging.error("VDS Dryer: ошибка UART (%s): %s", cmd, e)
+                    return None
+
+                except Exception as e:
+                    self._set_connected(False)
+                    logging.error("VDS Dryer: ошибка UART (%s): %s", cmd, e)
+                    return None
+
+        return None
+
+    def _exec_uart_cmd(self, cmd_str, refresh=True):
+        reply = self._send_command(cmd_str)
+        prefix = cmd_str.split()[0] + " ok."
+        ok = bool(reply and prefix in reply)
+
+        if ok and refresh:
+            self._poll_worker()
+
+        return ok, reply
+
+    def _fetch_firmware_version(self, attempts=5):
+        if self.firmware_version != "unknown":
+            return self.firmware_version
+
+        fallback_version = None
+
+        for _ in range(attempts):
+            reply = self._send_command("M16")
+
+            if reply and "M16 ok." in reply:
+                version = reply[reply.find("M16 ok.") + len("M16 ok."):].strip()
+                
+                if version and version.lower() not in ("unknown", "none", "null"):
+                    if not any(ch.isspace() for ch in version):
+                        self.firmware_version = version
+                        return version
+                    fallback_version = version
+
+            time.sleep(0.15)
+
+        if fallback_version is not None:
+            self.firmware_version = fallback_version
+
+        return self.firmware_version
+
+    # M21 / M22
+    @staticmethod
+    def _ints(block, expected):
+        vals = [int(x) for x in re.findall(r"-?\d+", block)]
+        return vals if len(vals) == expected else None
+
+    def _read_m22_config(self):
+        reply = self._send_command("M22")
+
+        if not reply or "M22 ok." not in reply:
+            return None
+
+        matches = M22_RE.findall(reply)
+        if not matches:
+            logging.warning("VDS Dryer: нет блока M22 в ответе %r", reply)
+            return None
+
+        nums = self._ints(matches[-1], CFG_LEN)
+        if nums is None:
+            logging.warning("VDS Dryer: неверное число полей M22 в %r", reply)
+            return None
+
+        with self._state_lock:
+            self.status['dehumidification_threshold'] = nums[0]
+            self.status['target_humidity'] = nums[1]
+
+        return nums
+
+    def _send_m21_config(self, cfg_list):
+        c = [int(round(x)) for x in cfg_list]
+
+        if len(c) != CFG_LEN:
+            logging.error("VDS Dryer: M21 требует %d значений, получено %d", CFG_LEN, len(c))
+            return False
+
+        cmd = "M21 A%d B%d C%d D%d E%d F%d G%d H%d I%d J%d" % tuple(c)
+        reply = self._send_command(cmd)
+        return bool(reply and "M21 ok." in reply)
+
+    def _write_humidity_limits(self, threshold, target):
+        cur_cfg = self._read_m22_config()
+        if cur_cfg is None:
+            return False
+
+        cur_cfg[0] = int(round(threshold))
+        cur_cfg[1] = int(round(target))
+
+        if self._send_m21_config(cur_cfg):
+            self._read_m22_config()
+            return True
+
+        return False
+
+    @staticmethod
+    def _preset_index(preset_num):
+        return PRESET_OFFSET + (preset_num - 1) * 2
+
+    #
+    def _handle_ready(self):
+        self._run_async(self._init_hardware_and_ui)
+
+    def _init_hardware_and_ui(self):
+        if not self._is_connected():
+            self._open_serial()
+
+        if self.tg_notify:
+            handlers = getattr(self.gcode, 'gcode_handlers', {})
+            macro_upper = self.tg_macro.upper()
+            if macro_upper not in handlers:
+                logging.warning(
+                    "VDS Dryer: макрос '%s' не найден. "
+                    "Установите плагин notify или telegram_notify, "
+                    "либо отключите telegram_notify в конфиге."
+                    % self.tg_macro
+                )
+                self.tg_notify = False
+
+        if self._is_connected():
+            self._fetch_firmware_version(attempts=5)
+            self._read_m22_config()
+            self._poll_worker()
+
+            if self.cfg_hum_threshold is not None or self.cfg_hum_target is not None:
+                snap = self._snapshot()
+
+                th = (self.cfg_hum_threshold
+                      if self.cfg_hum_threshold is not None
+                      else snap['dehumidification_threshold'])
+                tg = (self.cfg_hum_target
+                      if self.cfg_hum_target is not None
+                      else snap['target_humidity'])
+
+                self._write_humidity_limits(th, tg)
+
+            msg = "VDS Dryer: подключена (%s)." % self.firmware_version
+        else:
+            msg = "VDS Dryer: сушилка не подключена."
+
+        self._notify(msg)
+
+        if self.sync_fluidd_category and not self._fluidd_synced:
+            for _ in range(5):
+                if self._sync_fluidd_category(timeout=2.0):
+                    self._fluidd_synced = True
+                    break
+                time.sleep(2.0)
+
+        self.reactor.register_async_callback(lambda et: self._start_poll_timer())
+
+    def _start_poll_timer(self):
+        if self.poll_timer is None:
+            self.poll_timer = self.reactor.register_timer(
+                self._poll_event,
+                self.reactor.monotonic() + self.poll_interval
+            )
+
+    def _poll_event(self, eventtime):
+        self._run_async(lambda: self._poll_worker(eventtime))
+        return eventtime + self.poll_interval
+
+    def _poll_worker(self, eventtime=None):
+        reply = self._send_command("M14")
+
+        if reply and "M14 ok." in reply:
+            self._missed_polls = 0
+            self._parse_m14(reply, eventtime or self.reactor.monotonic())
+            self._on_poll_success()
+        else:
+            self._on_poll_failure()
+
+    def _on_poll_success(self):
+        if self._last_conn_state is False:
+            self._fetch_firmware_version(attempts=5)
+            self._notify("VDS Dryer: связь с сушилкой восстановлена (%s)." % self.firmware_version)
+
+        self._last_conn_state = True
+
+    def _on_poll_failure(self):
+        self._missed_polls += 1
+
+        if self._last_conn_state is True and self._missed_polls >= 3:
+            self._last_conn_state = False
+            self._set_connected(False)
+
+            with self._state_lock:
+                self.status['data_valid'] = False
+
+            self._notify("VDS Dryer: сушилка отключена (нет ответа по UART).", is_error=True)
+
+    @staticmethod
+    def _map_fields(vals):
+        data = dict(zip(FIELD_NAMES, vals))
+        data.pop('internal')
+        return data
+
+    def _parse_m14(self, reply, eventtime):
+        matches = M14_RE.findall(reply)
+
+        if not matches:
+            logging.warning("VDS Dryer: нет блока M14 в ответе %r", reply)
+            return
+
+        a_raw, b_raw = matches[-1]
+        a_vals = self._ints(a_raw, CHAMBER_FIELDS)
+        b_vals = self._ints(b_raw, CHAMBER_FIELDS)
+
+        if a_vals is None or b_vals is None:
+            logging.warning("VDS Dryer: неверное число полей M14 (A=%s, B=%s), ожидалось %d", a_vals, b_vals, CHAMBER_FIELDS)
+            return
+
+        chambers = {
+            'a': self._map_fields(a_vals),
+            'b': self._map_fields(b_vals),
+        }
+
+        with self._state_lock:
+            self.status['chamber_a'] = chambers['a']
+            self.status['chamber_b'] = chambers['b']
+            self.status['data_valid'] = True
+
+        if self.enable_sensors and self.sensors:
+            for key, _label in CHAMBERS:
+                ch = chambers[key]
+                sensor = self.sensors.get('vds_' + key)
+
+                if sensor is not None:
+                    sensor.update_values(ch['temperature'], eventtime, ch['humidity'])
+
+        self._check_events_and_notify(eventtime, chambers)
+
+    def _check_events_and_notify(self, eventtime, chambers):
+        for key, label in CHAMBERS:
+            ch = chambers[key]
+            cur_state = ch['state']
+            prev_state = self._prev_state[key]
+
+            if prev_state is not None and cur_state != prev_state:
+                self._notify("VDS [Камера %s]: %s (T=%d°C, влажность=%d%%)" % (
+                    label,
+                    self._format_chamber_state(ch),
+                    ch['temperature'],
+                    ch['humidity']
+                ))
+
+            running = cur_state in (STATE_HUMIDITY, STATE_TIMER)
+
+            if (prev_state is None or prev_state == STATE_OFF) and running:
+                self._last_progress_notify[key] = eventtime
+
+            elif running and self.tg_progress_interval > 0:
+                interval_sec = self.tg_progress_interval * 60.0
+
+                if eventtime - self._last_progress_notify[key] >= interval_sec:
+                    self._last_progress_notify[key] = eventtime
+
+                    self._notify(
+                        "VDS [Камера %s]: T=%d°C, влажность=%d%%, осталось %s" % (
+                            label,
+                            ch['temperature'],
+                            ch['humidity'],
+                            _hms(ch['remaining_min'])
+                        )
+                    )
+
+            self._prev_state[key] = cur_state
+
+            faults, fault_mask = self._get_chamber_faults(ch)
+
+            if fault_mask != 0 and fault_mask != self._prev_faults[key]:
+                self._notify("VDS ОШИБКА [Камера %s]: %s" % (label, ", ".join(faults)), is_error=True)
+
+            self._prev_faults[key] = fault_mask
+
+    # Fluidd
+    @staticmethod
+    def _merge_fluidd_macros(existing, macro_specs):
+        cfg = dict(existing) if isinstance(existing, dict) else {}
+
+        categories = [dict(c) for c in cfg.get('categories', []) if isinstance(c, dict)]
+        stored = [dict(m) for m in cfg.get('stored', []) if isinstance(m, dict)]
+
+        changed = False
+
+        cat_id = next((c.get('id') for c in categories
+                    if c.get('name') == FLUIDD_CATEGORY_NAME), None)
+
+        if not cat_id:
+            cat_id = FLUIDD_CATEGORY_ID
+            categories.append({'id': cat_id, 'name': FLUIDD_CATEGORY_NAME})
+            changed = True
+
+        by_name = {str(m.get('name', '')).lower(): m for m in stored}
+
+        for name, color in macro_specs:
+            entry = by_name.get(name.lower())
+
+            if entry is None:
+                entry = {'name': name, 'visible': True, 'categoryId': cat_id}
+                if color:
+                    entry['color'] = color
+                stored.append(entry)
+                changed = True
+                continue
+
+            if entry.get('name') != name:
+                entry['name'] = name
+                changed = True
+
+            if entry.get('categoryId') != cat_id:
+                entry['categoryId'] = cat_id
+                changed = True
+
+            if color and not entry.get('color'):
+                entry['color'] = color
+                changed = True
+
+        cfg['categories'] = categories
+        cfg['stored'] = stored
+
+        return cfg, changed
+
+    def _sync_fluidd_category(self, timeout=1.5):
+        macro_specs = [
+            (name, rest[0] if rest else None)
+            for name, _d, _b, *rest in MACRO_SPECS
+        ]
+
+        try:
+            url = "%s/server/database/item?namespace=fluidd&key=macros" % MOONRAKER_URL
+
+            try:
+                req = urllib.request.Request(url, method='GET')
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                    current = data.get('result', {}).get('value') or {}
+            except Exception:
+                current = {}
+
+            merged, changed = self._merge_fluidd_macros(current, macro_specs)
+
+            if not changed:
+                logging.debug("VDS Dryer: категория Fluidd уже актуальна")
+                return True
+
+            post_data = json.dumps({
+                'namespace': 'fluidd',
+                'key': 'macros',
+                'value': merged,
+            }).encode('utf-8')
+
+            req = urllib.request.Request(
+                "%s/server/database/item" % MOONRAKER_URL,
+                data=post_data,
+                headers={'Content-Type': 'application/json'},
+                method='POST'
+            )
+
+            urllib.request.urlopen(req, timeout=timeout).close()
+            logging.info("VDS Dryer: категория '%s' синхронизирована с Fluidd", FLUIDD_CATEGORY_NAME)
+            return True
+
+        except Exception as e:
+            logging.debug("VDS Dryer: синхронизация Fluidd не удалась: %s", e)
+            return False
+
+    def _handle_disconnect(self):
+        with self.lock:
+            ser = self.serial
+            self.serial = None
+
+        if ser is not None:
+            try:
+                if ser.is_open:
+                    ser.close()
+            except Exception:
+                pass
+
+        self._set_connected(False)
+
+    # Обработчики G-code
+    def _get_temperature_arguments(self, gcmd):
+        temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
+        mins = gcmd.get_int('MINS', self.default_time, minval=TIME_MIN, maxval=TIME_MAX)
+        return temp, mins
+
+    def cmd_VDS_START(self, gcmd):
+        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+        temp, mins = self._get_temperature_arguments(gcmd)
+
+        def work():
+            ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
+
+            if ok:
+                self._respond_async(gcmd, "VDS: старт сушки [Камера: %s, %d°C, %s]" % (label, temp, _hms(mins)))
+            else:
+                self._respond_async(gcmd, "VDS: ошибка запуска сушки (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_START_PRESET(self, gcmd):
+        preset_num = gcmd.get_int('PRESET', PRESET_MIN, minval=PRESET_MIN, maxval=PRESET_MAX)
+        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+
+        def work():
+            cur_cfg = self._read_m22_config()
+
+            if cur_cfg is None:
+                self._respond_async(gcmd, "VDS: не удалось прочитать пресеты (M22)", is_error=True)
+                return
+
+            idx = self._preset_index(preset_num)
+            temp, mins = cur_cfg[idx], cur_cfg[idx + 1]
+
+            ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
+
+            if ok:
+                self._respond_async(gcmd, "VDS: старт по пресету %d [Камера: %s, %d°C, %s]" % (preset_num, label, temp, _hms(mins)))
+            else:
+                self._respond_async(gcmd, "VDS: ошибка запуска пресета %d (ответ: %s)" % (preset_num, reply), is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def _simple_chamber_cmd(self, gcmd, cmd_fmt, success_fmt):
+        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+
+        def work():
+            ok, reply = self._exec_uart_cmd(cmd_fmt % proto_ch)
+
+            if ok:
+                self._respond_async(gcmd, success_fmt % label)
+            else:
+                self._respond_async(gcmd, "VDS: ошибка или таймаут (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_STOP(self, gcmd):
+        self._simple_chamber_cmd(gcmd, "M11 C%d", "VDS: остановка сушки [Камера: %s]")
+
+    def cmd_VDS_PAUSE(self, gcmd):
+        self._simple_chamber_cmd(gcmd, "M12 C%d", "VDS: пауза сушки [Камера: %s]")
+
+    def cmd_VDS_HUMIDITY_MODE(self, gcmd):
+        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+        en = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
+
+        def work():
+            ok, reply = self._exec_uart_cmd("M13 C%d L%d" % (proto_ch, en))
+
+            if ok:
+                msg = "VDS: контроль влажности=%d [Камера: %s]" % (en, label)
+                if en == 0:
+                    msg += " (камера остановлена)"
+                self._respond_async(gcmd, msg)
+            else:
+                self._respond_async(gcmd, "VDS: ошибка переключения режима (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_SET_HUMIDITY_LIMITS(self, gcmd):
+        snap = self._snapshot()
+
+        th = gcmd.get_int('THRESHOLD', snap['dehumidification_threshold'], minval=HUM_MIN, maxval=HUM_MAX)
+        tg = gcmd.get_int('TARGET', snap['target_humidity'], minval=HUM_MIN, maxval=HUM_MAX)
+
+        def work():
+            if self._write_humidity_limits(th, tg):
+                self._respond_async(gcmd, "VDS: пороги сохранены (старт осушения: %d%%, целевая: %d%%)" % (th, tg))
+            else:
+                self._respond_async(gcmd, "VDS: не удалось записать пороги влажности (M21)", is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_SET_PRESET(self, gcmd):
+        preset_num = gcmd.get_int('PRESET', PRESET_MIN, minval=PRESET_MIN, maxval=PRESET_MAX)
+        temp, mins = self._get_temperature_arguments(gcmd)
+
+        def work():
+            config = self._read_m22_config()
+
+            if config is None:
+                self._respond_async(gcmd, "VDS: не удалось прочитать конфигурацию (M22)", is_error=True)
+                return
+
+            idx = self._preset_index(preset_num)
+            config[idx] = temp
+            config[idx + 1] = mins
+
+            if self._send_m21_config(config):
+                self._respond_async(gcmd, "VDS: пресет %d сохранён (%d°C, %s)" % (preset_num, temp, _hms(mins)))
+            else:
+                self._respond_async(gcmd, "VDS: не удалось сохранить пресет %d (M21)" % preset_num, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_GET_CONFIG(self, gcmd):
+        def work():
+            config = self._read_m22_config()
+
+            if config is None:
+                self._respond_async(gcmd, "VDS: ошибка чтения конфигурации (M22)", is_error=True)
+                return
+
+            start_hum, target_hum, _c, _d, p1_t, p1_m, p2_t, p2_m, p3_t, p3_m = config
+
+            self._respond_async(
+                gcmd,
+                "VDS Конфигурация: старт осушения: %d%%, целевая: %d%%\n"
+                "Пресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s"
+                % (start_hum, target_hum, p1_t, _hms(p1_m), p2_t, _hms(p2_m), p3_t, _hms(p3_m))
+            )
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_CLEAR_COUNTERS(self, gcmd):
+        def work():
+            ok, reply = self._exec_uart_cmd("M15")
+
+            if ok:
+                self._respond_async(gcmd, "VDS: счетчики наработки сброшены")
+            else:
+                self._respond_async(gcmd, "VDS: ошибка сброса счётчиков (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_STATUS(self, gcmd):
+        def work():
+            self._poll_worker()
+            self._fetch_firmware_version(attempts=2)
+            self._read_m22_config()
+
+            snap = self._snapshot()
+            lines = ["VDS (%s) | Связь: %s" % (self.firmware_version, "OK" if snap['connected'] else "НЕТ")]
+
+            if not snap['data_valid']:
+                lines.append("ВНИМАНИЕ: данные камер не получены (проверьте формат ответа M14)")
+
+            for _key, label, ch in self._selected_chambers(CH_BOTH, snap):
+                lines.append("Камера %s: %d°C, влажность %d%%, %s" % (
+                    label, ch['temperature'], ch['humidity'],
+                    self._format_chamber_state(ch)
+                ))
+
+            self._respond_async(gcmd, "\n".join(lines))
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_REMAINING(self, gcmd):
+        proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+
+        def work():
+            self._poll_worker()
+            snap = self._snapshot()
+
+            if not snap['connected']:
+                self._respond_async(gcmd, "VDS: нет связи с сушилкой", is_error=True)
+                return
+
+            lines = [
+                "Камера %s: %s" % (label, self._format_chamber_state(ch, include_cumulative=True))
+                for _key, label, ch in self._selected_chambers(proto_ch, snap)
+            ]
+
+            self._respond_async(gcmd, "\n".join(lines))
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_CHECK_PREPRINT(self, gcmd):
+        proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+
+        def work():
+            self._poll_worker()
+            snap = self._snapshot()
+
+            if not snap['connected']:
+                self._respond_async(gcmd, "VDS: сушилка не отвечает, проверка влажности пропущена.")
+                return
+
+            cfg = self._read_m22_config()
+            threshold = (cfg[0] if cfg is not None
+                         else snap['dehumidification_threshold'])
+
+            warnings = []
+
+            for _key, label, ch in self._selected_chambers(proto_ch, snap):
+                faults, _mask = self._get_chamber_faults(ch)
+
+                if faults:
+                    warnings.append("Камера %s: активна ошибка (%s) — проверьте сушилку!" % (label, ", ".join(faults)))
+
+                if ch['humidity'] > threshold:
+                    warnings.append(
+                        "Камера %s: влажность %d%% превышает порог %d%% — рекомендуется просушить филамент."
+                        % (label, ch['humidity'], threshold))
+
+            if warnings:
+                self._respond_async(
+                    gcmd, "VDS Рекомендация перед печатью:\n" + "\n".join(warnings))
+
+                if self.preprint_tg_warn:
+                    self._notify_async(" | ".join(warnings), telegram=True)
+            else:
+                self._respond_async(
+                    gcmd, "VDS Проверка перед печатью: ошибок нет, влажность в норме.")
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_FAN(self, gcmd):
+        # M18: инвертированная логика. C0 устанавливает биты, C1 сбрасывает.
+        enable = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
+        proto_val = 0 if enable else 1
+
+        def work():
+            ok, reply = self._exec_uart_cmd("M18 C%d" % proto_val, refresh=False)
+
+            if ok:
+                self._respond_async(gcmd, "VDS: вентиляторы=%d" % enable)
+            else:
+                self._respond_async(gcmd, "VDS: ошибка управления вентиляторами (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_RAW(self, gcmd):
+        cmd = gcmd.get('CMD', 'M14').strip()
+
+        if cmd.upper().startswith('M17'):
+            self._respond_async(gcmd, "VDS: M17 заблокирован. Прошивка обновляется только через принтер.", is_error=True)
+            return
+
+        def work():
+            reply = self._send_command(cmd)
+            self._respond_async(gcmd, "VDS RAW %s -> %r" % (cmd, reply))
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_FACTORY_RESET(self, gcmd):
+        confirm = gcmd.get('CONFIRM', 'NO').strip().upper()
+
+        if confirm != 'YES':
+            self._respond_async(gcmd, "VDS: сброс к заводским настройкам требует CONFIRM=YES", is_error=True)
+            return
+
+        def work():
+            ok, reply = self._exec_uart_cmd("M20")
+
+            if ok:
+                self._read_m22_config()
+                self._respond_async(gcmd, "VDS: заводские настройки восстановлены, сушка остановлена")
+            else:
+                self._respond_async(gcmd, "VDS: ошибка сброса настроек (ответ: %s)" % reply, is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+
+def load_config(config):
+    return VdsDryer(config)
