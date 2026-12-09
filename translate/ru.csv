@@ -1,0 +1,76 @@
+humidity sensor;датчик влажности
+thermistor;термистор
+overtemp >100°C;перегрев >100°C
+fan;вентилятор
+%d h %02d min;%d ч %02d мин
+%d h;%d ч
+%d min;%d мин
+CHAMBER: 0/AB=Both, 1/A=Chamber A, 2/B=Chamber B;CHAMBER: 0/AB=Обе, 1/A=Камера A, 2/B=Камера B
+Start drying (%s);Запуск сушки (%s)
+Start drying using preset (PRESET: 1..3 | %s);Запуск сушки по пресету (PRESET: 1..3 | %s)
+Stop drying (%s);Остановка сушки (%s)
+Pause drying (%s);Пауза сушки (%s)
+Humidity auto-mode (%s | ENABLE: 0/1). ENABLE=0 also stops the chamber;Авторежим по влажности (%s | ENABLE: 0/1). ENABLE=0 также останавливает камеру
+Dehumidification thresholds in %% (THRESHOLD=start threshold, TARGET=target humidity);Пороги авто-осушения в %% (THRESHOLD=порог старта, TARGET=целевая влажность)
+Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880);Изменить встроенный пресет (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)
+Show current dryer status;Показать текущий статус сушилки
+Show remaining drying time (%s);Показать оставшееся время сушки (%s)
+Pre-print humidity check (%s);Проверка влажности перед печатью (%s)
+Read thresholds and presets from dryer memory;Прочитать пороги и пресеты из памяти сушилки
+Reset dryer operating time counters;Сбросить счетчики наработки сушилки
+Fan control (ENABLE: 0/1);Управление вентиляторами (ENABLE: 0/1)
+Send raw command and show response (debug);Отправить сырую команду и показать ответ (отладка)
+Reset dryer to factory defaults (CONFIRM=YES);Сброс сушилки к заводским настройкам (CONFIRM=YES)
+VDS: too many concurrent operations, try again later.;VDS: слишком много одновременных операций, повторите позже.
+VDS: internal error: %s;VDS: внутренняя ошибка: %s
+Both (A+B);Обе (A+B)
+VDS: invalid chamber '%s'. Allowed: 0, AB, A+B, 1/A, 2/B;VDS: некорректная камера '%s'. Допустимо: 0, AB, A+B, 1/A, 2/B
+off;выключена
+humidity drying (%s left);сушка по влажности (осталось %s)
+timer drying (%s left);сушка по таймеру (осталось %s)
+mode %d (%s left);режим %d (осталось %s)
+| Operating time: %s;| Наработка: %s
+[FAULT: %s];[ОШИБКА: %s]
+VDS Dryer: connected (%s).;VDS Dryer: подключена (%s).
+VDS Dryer: dryer not connected.;VDS Dryer: сушилка не подключена.
+VDS Dryer: connection restored (%s).;VDS Dryer: связь с сушилкой восстановлена (%s).
+VDS Dryer: dryer disconnected (no UART response).;VDS Dryer: сушилка отключена (нет ответа по UART).
+VDS [Chamber %s]: %s (T=%d°C, humidity=%d%%);VDS [Камера %s]: %s (T=%d°C, влажность=%d%%)
+VDS [Chamber %s]: T=%d°C, humidity=%d%%, %s left;VDS [Камера %s]: T=%d°C, влажность=%d%%, осталось %s
+VDS FAULT [Chamber %s]: %s;VDS ОШИБКА [Камера %s]: %s
+VDS: drying started [Chamber: %s, %d°C, %s];VDS: старт сушки [Камера: %s, %d°C, %s]
+VDS: failed to start drying (reply: %s);VDS: ошибка запуска сушки (ответ: %s)
+VDS: failed to read presets (M22);VDS: не удалось прочитать пресеты (M22)
+VDS: started preset %d [Chamber: %s, %d°C, %s];VDS: старт по пресету %d [Камера: %s, %d°C, %s]
+VDS: failed to start preset %d (reply: %s);VDS: ошибка запуска пресета %d (ответ: %s)
+VDS: error or timeout (reply: %s);VDS: ошибка или таймаут (ответ: %s)
+VDS: drying stopped [Chamber: %s];VDS: остановка сушки [Камера: %s]
+VDS: drying paused [Chamber: %s];VDS: пауза сушки [Камера: %s]
+VDS: humidity control=%d [Chamber: %s];VDS: контроль влажности=%d [Камера: %s]
+(chamber stopped);(камера остановлена)
+VDS: failed to switch mode (reply: %s);VDS: ошибка переключения режима (ответ: %s)
+VDS: thresholds saved (start dehumidification: %d%%, target: %d%%);VDS: пороги сохранены (старт осушения: %d%%, целевая: %d%%)
+VDS: failed to write humidity thresholds (M21);VDS: не удалось записать пороги влажности (M21)
+VDS: failed to read configuration (M22);VDS: не удалось прочитать конфигурацию (M22)
+VDS: preset %d saved (%d°C, %s);VDS: пресет %d сохранён (%d°C, %s)
+VDS: failed to save preset %d (M21);VDS: не удалось сохранить пресет %d (M21)
+VDS Config: start dehumidification: %d%%, target: %d%%\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация: старт осушения: %d%%, целевая: %d%%\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
+VDS: operating counters cleared;VDS: счетчики наработки сброшены
+VDS: failed to clear counters (reply: %s);VDS: ошибка сброса счётчиков (ответ: %s)
+VDS (%s) | Connection: %s;VDS (%s) | Связь: %s
+NO;НЕТ
+WARNING: chamber data not received (check M14 response format);ВНИМАНИЕ: данные камер не получены (проверьте формат ответа M14)
+Chamber %s: %d°C, humidity %d%%, %s;Камера %s: %d°C, влажность %d%%, %s
+VDS: no connection to dryer;VDS: нет связи с сушилкой
+Chamber %s: %s;Камера %s: %s
+VDS: dryer not responding, humidity check skipped.;VDS: сушилка не отвечает, проверка влажности пропущена.
+Chamber %s: active fault (%s) — check the dryer!;Камера %s: активна ошибка (%s) — проверьте сушилку!
+Chamber %s: humidity %d%% exceeds threshold %d%% — filament drying recommended.;Камера %s: влажность %d%% превышает порог %d%% — рекомендуется просушить филамент.
+VDS Pre-print recommendation:;VDS Рекомендация перед печатью:
+VDS Pre-print check: no faults, humidity is normal.;VDS Проверка перед печатью: ошибок нет, влажность в норме.
+VDS: fans=%d;VDS: вентиляторы=%d
+VDS: fan control error (reply: %s);VDS: ошибка управления вентиляторами (ответ: %s)
+VDS: M17 is blocked. Firmware can only be updated via the printer.;VDS: M17 заблокирован. Прошивка обновляется только через принтер.
+VDS: factory reset requires CONFIRM=YES;VDS: сброс к заводским настройкам требует CONFIRM=YES
+VDS: factory defaults restored, drying stopped;VDS: заводские настройки восстановлены, сушка остановлена
+VDS: factory reset error (reply: %s);VDS: ошибка сброса настроек (ответ: %s)

@@ -24,6 +24,7 @@
 
 1. Добавить в moonraker.conf
 
+```ini
 [update_manager vds_dryer]
 type: git_repo
 channel: dev
@@ -31,6 +32,7 @@ path: /root/printer_data/config/mod_data/plugins/vds_dryer
 origin: https://github.com/EVTrifonov/vds_dryer
 is_system_service: False
 primary_branch: main
+```
 
 2. Обновить репозиторий vds_dryer
 3. Выполнить команду: ENABLE_PLUGIN name=vds_dryer
@@ -56,7 +58,7 @@ primary_branch: main
 | `enable_virtual_sensors` | `True` | Регистрировать датчики температуры/влажности |
 | `telegram_notify` | `True` | Отправлять уведомления в Telegram |
 | `telegram_macro` | `TGNOTIFY` | Имя макроса уведомлений |
-| `preprint_telegram_warn` | `False` | Отправлять предупреждение перед печатью в Telegram |
+| `telegram_preprint_notify` | `False` | Отправлять предупреждение перед печатью в Telegram |
 | `telegram_progress_interval` | `30` | Интервал уведомлений о прогрессе (минуты, 0=выкл) |
 | `sync_fluidd_category` | `True` | Автоматически создавать категорию "VDS Dryer" во Fluidd |
 

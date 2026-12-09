@@ -24,6 +24,7 @@ Controls the dual-chamber VDS drying box via UART, exposes temperature and humid
 
 1. Add moonraker.conf configuration
 
+```ini
 [update_manager vds_dryer]
 type: git_repo
 channel: dev
@@ -31,6 +32,7 @@ path: /root/printer_data/config/mod_data/plugins/vds_dryer
 origin: https://github.com/EVTrifonov/vds_dryer
 is_system_service: False
 primary_branch: main
+```
 
 2. Update vds_dryer repo
 3. Execute command: ENABLE_PLUGIN name=vds_dryer
@@ -56,7 +58,7 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 | `enable_virtual_sensors` | `True` | Register temperature/humidity sensors |
 | `telegram_notify` | `True` | Send Telegram notifications |
 | `telegram_macro` | `TGNOTIFY` | Notification macro name |
-| `preprint_telegram_warn` | `False` | Send pre-print warning to Telegram |
+| `telegram_preprint_notify` | `False` | Send pre-print warning to Telegram |
 | `telegram_progress_interval` | `30` | Progress notification interval (minutes, 0=off) |
 | `sync_fluidd_category` | `True` | Auto-create "VDS Dryer" category in Fluidd |
 
