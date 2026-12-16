@@ -370,6 +370,7 @@ class VdsDryer:
         self.poll_timer = None
 
         self.status = {
+            'connected': False,
             'data_valid': False,
             'dehumidification_threshold': 50,
             'target_humidity': 30,
@@ -403,13 +404,18 @@ class VdsDryer:
             'fault_fan': 0,
         }
 
-    def _invalidate_status(self):
+    def _set_connected(self, value):
         with self._state_lock:
-            self.status['data_valid'] = False
+            self.status['connected'] = bool(value)
+
+    def _is_connected(self):
+        with self._state_lock:
+            return self.status['connected']
 
     def _snapshot(self):
         with self._state_lock:
             return {
+                'connected': self.status['connected'],
                 'data_valid': self.status['data_valid'],
                 'dehumidification_threshold': self.status['dehumidification_threshold'],
                 'target_humidity': self.status['target_humidity'],
@@ -618,7 +624,6 @@ class VdsDryer:
 
     #
     def _open_serial(self):
-        logging.debug("VDS Dryer: opening UART %s at %d baud", self.serial_port, self.baudrate)
         try:
             ser = serial.Serial(
                 port=self.serial_port,
@@ -632,7 +637,7 @@ class VdsDryer:
             with self.lock:
                 self.serial = None
 
-            self._invalidate_status()
+            self._set_connected(False)
 
             if not self._open_error_logged:
                 logging.error("VDS Dryer: failed to open port %s: %s", self.serial_port, e)
@@ -651,58 +656,53 @@ class VdsDryer:
                 except Exception:
                     pass
 
+            self._set_connected(True)
             self._open_error_logged = False
             return True
 
     def _exchange_once(self, payload, expected_prefix):
-        command = payload.decode('ascii', errors='replace').strip()
-        logging.info("VDS Dryer: UART TX %s", command)
-        written = self.serial.write(payload)
+        self.serial.reset_input_buffer()
+        self.serial.write(payload)
         self.serial.flush()
-        logging.debug("VDS Dryer: UART wrote %d/%d bytes", written, len(payload))
 
         raw_line = self.serial.readline()
         if not raw_line:
-            logging.warning("VDS Dryer: UART RX timeout waiting for %s (%.2f s)", expected_prefix, self.timeout)
             return None
 
-        line = raw_line.decode('ascii', errors='replace').strip()
-        if expected_prefix in line:
-            logging.info("VDS Dryer: UART RX %s", line)
-            return line
-        logging.warning("VDS Dryer: unexpected UART reply for %s: %r", command, line)
-        return None
+        line = raw_line.decode('ascii', errors='ignore').strip()
+        return line if expected_prefix in line else None
 
     def _send_command(self, cmd):
         payload = (cmd.strip() + "\n").encode('ascii')
         expected_prefix = cmd.split()[0] + " ok."
 
-        logging.debug("VDS Dryer: command %s expects %s", cmd.strip(), expected_prefix)
         with self.lock:
-            if not self._open_serial():
-                return None
+            if self.serial is None or not self.serial.is_open:
+                if not self._open_serial():
+                    return None
 
-            try:
-                line = self._exchange_once(payload, expected_prefix)
-                return line
-            except serial.SerialException as e:
-                self._invalidate_status()
-                logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
-                return None
-            except Exception as e:
-                self._invalidate_status()
-                logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
-                return None
-            finally:
+            for attempt in range(3):
                 try:
-                    if self.serial and self.serial.is_open:
-                        self.serial.close()
-                except Exception as e:
-                    logging.error("VDS Dryer: failed to close UART %s: %s", self.serial_port, e)
-                else:
-                    logging.debug("VDS Dryer: UART %s closed", self.serial_port)
+                    line = self._exchange_once(payload, expected_prefix)
+                    if line is not None:
+                        self._set_connected(True)
+                        return line
 
-                self.serial = None
+                except serial.SerialException as e:
+                    if "returned no data" in str(e) and attempt < 2:
+                        time.sleep(0.08)
+                        continue
+
+                    self._set_connected(False)
+                    logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
+                    return None
+
+                except Exception as e:
+                    self._set_connected(False)
+                    logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
+                    return None
+
+            return None
 
     def _exec_uart_cmd(self, cmd_str, refresh=True):
         reply = self._send_command(cmd_str)
@@ -740,42 +740,13 @@ class VdsDryer:
         return self.firmware_version
 
     # M21 / M22
-    UART_RETRIES = 3
-    UART_RETRY_DELAY = 0.25
-
-    def _send_with_retries(self, cmd, expected_prefix, validator=None):
-        command_name = cmd.split()[0]
-        for attempt in range(1, self.UART_RETRIES + 1):
-            logging.debug("VDS Dryer: %s attempt %d/%d", command_name, attempt, self.UART_RETRIES)
-            reply = self._send_command(cmd)
-            valid_reply = bool(reply and expected_prefix in reply)
-            if valid_reply and (validator is None or validator(reply)):
-                return reply
-            if attempt < self.UART_RETRIES:
-                logging.warning("VDS Dryer: %s attempt %d failed; retrying", cmd.split()[0], attempt)
-                time.sleep(self.UART_RETRY_DELAY)
-        logging.error("VDS Dryer: %s failed after %d attempts", cmd.split()[0], self.UART_RETRIES)
-        return None
-
     @staticmethod
     def _ints(block, expected):
         vals = [int(x) for x in re.findall(r"-?\d+", block)]
         return vals if len(vals) == expected else None
 
-    @staticmethod
-    def _valid_m22_reply(reply):
-        matches = M22_RE.findall(reply)
-        return bool(matches and VdsDryer._ints(matches[-1], CFG_LEN) is not None)
-
-    @staticmethod
-    def _valid_m14_reply(reply):
-        matches = M14_RE.findall(reply)
-        return bool(matches and
-                    VdsDryer._ints(matches[-1][0], CHAMBER_FIELDS) is not None and
-                    VdsDryer._ints(matches[-1][1], CHAMBER_FIELDS) is not None)
-
     def _read_m22_config(self):
-        reply = self._send_with_retries("M22", "M22 ok.", self._valid_m22_reply)
+        reply = self._send_command("M22")
 
         if not reply or "M22 ok." not in reply:
             return None
@@ -804,8 +775,7 @@ class VdsDryer:
             return False
 
         cmd = "M21 A%d B%d C%d D%d E%d F%d G%d H%d I%d J%d" % tuple(c)
-        # A retry is safe only when no valid acknowledgement was received.
-        reply = self._send_with_retries(cmd, "M21 ok.")
+        reply = self._send_command(cmd)
         return bool(reply and "M21 ok." in reply)
 
     def _write_humidity_limits(self, threshold, target):
@@ -826,6 +796,9 @@ class VdsDryer:
         self._run_async(self._init_hardware_and_ui)
 
     def _init_hardware_and_ui(self):
+        if not self._is_connected():
+            self._open_serial()
+
         if self.tg_notify:
             handlers = getattr(self.gcode, 'gcode_handlers', {})
             macro_upper = self.tg_macro.upper()
@@ -838,21 +811,23 @@ class VdsDryer:
                 )
                 self.tg_notify = False
 
-        # Each UART command opens and closes the port independently.
-        self._fetch_firmware_version(attempts=1)
-        self._read_m22_config()
-        self._poll_worker()
+        if self._is_connected():
+            self._fetch_firmware_version(attempts=5)
+            self._read_m22_config()
+            self._poll_worker()
 
-        snap = self._snapshot()
-        if snap['data_valid']:
             if self.cfg_hum_threshold is not None or self.cfg_hum_target is not None:
+                snap = self._snapshot()
+
                 th = (self.cfg_hum_threshold
                       if self.cfg_hum_threshold is not None
                       else snap['dehumidification_threshold'])
                 tg = (self.cfg_hum_target
                       if self.cfg_hum_target is not None
                       else snap['target_humidity'])
+
                 self._write_humidity_limits(th, tg)
+
             msg = self._("VDS Dryer: connected (%s).", self.firmware_version)
         else:
             msg = self._("VDS Dryer: dryer not connected.")
@@ -880,7 +855,7 @@ class VdsDryer:
         return eventtime + self.poll_interval
 
     def _poll_worker(self, eventtime=None):
-        reply = self._send_with_retries("M14", "M14 ok.", self._valid_m14_reply)
+        reply = self._send_command("M14")
 
         if reply and "M14 ok." in reply:
             self._missed_polls = 0
@@ -901,7 +876,10 @@ class VdsDryer:
 
         if self._last_conn_state is True and self._missed_polls >= 3:
             self._last_conn_state = False
-            self._invalidate_status()
+            self._set_connected(False)
+
+            with self._state_lock:
+                self.status['data_valid'] = False
 
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
 
@@ -1093,7 +1071,7 @@ class VdsDryer:
                 except Exception:
                     pass
 
-        self._invalidate_status()
+            self._set_connected(False)
 
     def _get_temperature_arguments(self, gcmd):
         temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
@@ -1251,7 +1229,7 @@ class VdsDryer:
             self._read_m22_config()
 
             snap = self._snapshot()
-            lines = [self._("VDS (%s) | Status response: %s", self.firmware_version, "valid" if snap['data_valid'] else self._("NO"))]
+            lines = [self._("VDS (%s) | Connection: %s", self.firmware_version, "OK" if snap['connected'] else self._("NO"))]
 
             if not snap['data_valid']:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
@@ -1274,7 +1252,7 @@ class VdsDryer:
             self._poll_worker()
             snap = self._snapshot()
 
-            if not snap['data_valid']:
+            if not snap['connected']:
                 self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
                 return
 
@@ -1294,7 +1272,7 @@ class VdsDryer:
             self._poll_worker()
             snap = self._snapshot()
 
-            if not snap['data_valid']:
+            if not snap['connected']:
                 self._respond_async(gcmd, self._("VDS: dryer not responding, humidity check skipped."))
                 return
 
