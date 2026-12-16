@@ -463,6 +463,7 @@ class VdsDryer:
             if not fileconfig.has_section(obj_name):
                 fileconfig.add_section(obj_name)
 
+            fileconfig.set(obj_name, 'description', desc)
             fileconfig.set(obj_name, 'gcode', body)
 
             sub_config = config.getsection(obj_name)
@@ -563,9 +564,12 @@ class VdsDryer:
         def cb(eventtime):
             try:
                 self._respond(gcode, text, is_error=is_error)
-
+                
                 if script is not None:
-                    gcode.run_script_from_command(script)
+                    self.reactor.register_timer(
+                        lambda et: gcode.run_script_from_command(script) or self.reactor.NEVER,
+                        self.reactor.monotonic() + 0.01
+                    )
             except Exception:
                 logging.exception("VDS Dryer: notification error")
 
