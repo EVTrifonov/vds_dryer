@@ -669,7 +669,7 @@ class VdsDryer:
             return None
 
         line = raw_line.decode('ascii', errors='ignore').strip()
-        return line if expected_prefix in line else None
+        return line if line.startswith(expected_prefix) else None
 
     def _send_command(self, cmd, attempts=3):
         payload = (cmd.strip() + "\n").encode('ascii')
@@ -928,8 +928,13 @@ class VdsDryer:
         return data
 
     def _parse_m14(self, reply, eventtime):
-        a_pos = reply.find("A:")
-        b_pos = reply.find("B:")
+        prefix = "M14 ok."
+        if not reply.startswith(prefix):
+            logging.warning("VDS Dryer: unexpected M14 response prefix: %r", reply)
+            return False
+
+        a_pos = reply.find("A:", len(prefix))
+        b_pos = reply.find("B:", a_pos + 2) if a_pos >= 0 else -1
 
         if a_pos < 0 or b_pos < 0 or b_pos <= a_pos:
             logging.warning("VDS Dryer: no M14 A/B blocks in reply %r", reply)
