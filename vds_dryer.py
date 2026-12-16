@@ -28,12 +28,6 @@ CFG_LEN = 10          # number of values in M22 / M21 block
 CHAMBER_FIELDS = 11   # number of values in M14 chamber block
 PRESET_OFFSET = 4     # index of the first preset in configuration
 
-# %-formatting only. .format() consumes the {11} quantifier curly braces.
-M14_RE = re.compile(
-    r"M14 ok\.\s*\d+\s*A:\s*((?:-?\d+\s*){%d})B:\s*((?:-?\d+\s*){%d})"
-    % (CHAMBER_FIELDS, CHAMBER_FIELDS)
-)
-
 # Order of M14 fields according to specification (fields 1..11).
 FIELD_NAMES = (
     'internal',          # 1: internal run-state, ignored
@@ -873,8 +867,10 @@ class VdsDryer:
 
         if reply and "M14 ok." in reply:
             self._missed_polls = 0
-            self._parse_m14(reply, eventtime or self.reactor.monotonic())
-            self._on_poll_success()
+            if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
+                self._on_poll_success()
+            else:
+                self._on_poll_failure()
         else:
             self._on_poll_failure()
 
@@ -902,19 +898,19 @@ class VdsDryer:
         return data
 
     def _parse_m14(self, reply, eventtime):
-        matches = M14_RE.findall(reply)
+        a_pos = reply.find("A:")
+        b_pos = reply.find("B:")
 
-        if not matches:
-            logging.warning("VDS Dryer: no M14 block in reply %r", reply)
-            return
+        if a_pos < 0 or b_pos < 0 or b_pos <= a_pos:
+            logging.warning("VDS Dryer: no M14 A/B blocks in reply %r", reply)
+            return False
 
-        a_raw, b_raw = matches[-1]
-        a_vals = self._ints(a_raw, CHAMBER_FIELDS)
-        b_vals = self._ints(b_raw, CHAMBER_FIELDS)
+        a_vals = self._ints(reply[a_pos + 2:b_pos], CHAMBER_FIELDS)
+        b_vals = self._ints(reply[b_pos + 2:], CHAMBER_FIELDS)
 
         if a_vals is None or b_vals is None:
             logging.warning("VDS Dryer: invalid M14 field count (A=%s, B=%s), expected %d", a_vals, b_vals, CHAMBER_FIELDS)
-            return
+            return False
 
         chambers = {
             'a': self._map_fields(a_vals),
@@ -935,6 +931,7 @@ class VdsDryer:
                     sensor.update_values(ch['temperature'], eventtime, ch['humidity'])
 
         self._check_events_and_notify(eventtime, chambers)
+        return True
 
     def _check_events_and_notify(self, eventtime, chambers):
         for key, label in CHAMBERS:
