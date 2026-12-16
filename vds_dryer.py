@@ -34,8 +34,6 @@ M14_RE = re.compile(
     % (CHAMBER_FIELDS, CHAMBER_FIELDS)
 )
 
-M22_RE = re.compile(r"M22 ok\.\s*((?:-?\d+\s*){%d})" % CFG_LEN)
-
 # Order of M14 fields according to specification (fields 1..11).
 FIELD_NAMES = (
     'internal',          # 1: internal run-state, ignored
@@ -200,6 +198,13 @@ class VdsRuntimeGCodeMacro:
         kwparams['params'] = gcmd.get_command_parameters()
         kwparams['rawparams'] = gcmd.get_raw_command_parameters()
 
+        logging.info(
+            "VDS Dryer: macro %s called: params=%r rawparams=%r",
+            self.alias,
+            kwparams['params'],
+            kwparams['rawparams']
+        )
+
         self.in_script = True
         try:
             self.template.run_gcode_from_command(kwparams)
@@ -224,6 +229,7 @@ class VdsDryer:
             self._register_virtual_sensors(config)
 
         self._fluidd_synced = False
+
         if self.sync_fluidd_category:
             self._fluidd_synced = self._sync_fluidd_category(timeout=1.5)
 
@@ -260,10 +266,12 @@ class VdsDryer:
 
     def _hms(self, minutes):
         h, m = divmod(minutes, 60)
+
         if h and m:
             return self._("%d h %02d min", h, m)
         if h:
             return self._("%d h", h)
+
         return self._("%d min", m)
 
     def _build_macro_specs(self):
@@ -361,7 +369,7 @@ class VdsDryer:
         )
 
     def _init_state(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self._state_lock = threading.Lock()
         self._worker_sem = threading.BoundedSemaphore(4)
 
@@ -370,7 +378,6 @@ class VdsDryer:
         self.poll_timer = None
 
         self.status = {
-            'connected': False,
             'data_valid': False,
             'dehumidification_threshold': 50,
             'target_humidity': 30,
@@ -404,18 +411,9 @@ class VdsDryer:
             'fault_fan': 0,
         }
 
-    def _set_connected(self, value):
-        with self._state_lock:
-            self.status['connected'] = bool(value)
-
-    def _is_connected(self):
-        with self._state_lock:
-            return self.status['connected']
-
     def _snapshot(self):
         with self._state_lock:
             return {
-                'connected': self.status['connected'],
                 'data_valid': self.status['data_valid'],
                 'dehumidification_threshold': self.status['dehumidification_threshold'],
                 'target_humidity': self.status['target_humidity'],
@@ -457,11 +455,6 @@ class VdsDryer:
             fileconfig.set(obj_name, 'description', desc)
             fileconfig.set(obj_name, 'gcode', body)
 
-            sub_config = config.getsection(obj_name)
-
-            sub_config.get('description', desc)
-            sub_config.get('gcode', body)
-
             macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
 
             self.runtime_macros[name] = macro
@@ -494,8 +487,11 @@ class VdsDryer:
     def _run_async(self, fn, on_error=None):
         def wrapper():
             try:
+                logging.debug("VDS Dryer: async operation started: %s", getattr(fn, '__name__', 'anonymous'))
                 fn()
+                logging.debug("VDS Dryer: async operation finished: %s", getattr(fn, '__name__', 'anonymous'))
             except self.gcode.error as e:
+                logging.warning("VDS Dryer: async G-code error: %s", e)
                 if on_error is not None:
                     on_error(str(e))
                 else:
@@ -526,6 +522,11 @@ class VdsDryer:
             gcmd.respond_raw("!! " + text)
         else:
             gcmd.respond_info(text)
+        logging.debug(
+            "VDS Dryer: G-code response: %s%s",
+            "ERROR " if is_error else "",
+            text
+        )
 
     def _respond_async(self, gcmd, text, is_error=False):
         if not text:
@@ -600,6 +601,12 @@ class VdsDryer:
         mask = sum(ch[field] << i for i, (field, _label) in enumerate(FAULT_KEYS))
         return faults, mask
 
+    @staticmethod
+    def _preset_index(preset_num):
+        if preset_num < PRESET_MIN or preset_num > PRESET_MAX:
+            raise ValueError("preset number out of range")
+        return PRESET_OFFSET + (preset_num - PRESET_MIN) * 2
+
     def _format_chamber_state(self, ch, include_cumulative=False):
         state = ch['state']
         remaining = self._hms(ch['remaining_min'])
@@ -617,6 +624,7 @@ class VdsDryer:
             text += " " + self._("| Operating time: %s", self._hms(ch['cumulative_min']))
 
         faults, _mask = self._get_chamber_faults(ch)
+
         if faults:
             text += " " + self._("[FAULT: %s]", ", ".join(faults))
 
@@ -637,8 +645,6 @@ class VdsDryer:
             with self.lock:
                 self.serial = None
 
-            self._set_connected(False)
-
             if not self._open_error_logged:
                 logging.error("VDS Dryer: failed to open port %s: %s", self.serial_port, e)
                 self._open_error_logged = True
@@ -648,6 +654,7 @@ class VdsDryer:
         with self.lock:
             old = self.serial
             self.serial = ser
+            logging.info("VDS Dryer: UART port opened: %s @ %d", self.serial_port, self.baudrate)
 
             if old is not None and old is not ser:
                 try:
@@ -656,7 +663,6 @@ class VdsDryer:
                 except Exception:
                     pass
 
-            self._set_connected(True)
             self._open_error_logged = False
             return True
 
@@ -675,30 +681,35 @@ class VdsDryer:
     def _send_command(self, cmd):
         payload = (cmd.strip() + "\n").encode('ascii')
         expected_prefix = cmd.split()[0] + " ok."
+        logging.debug("VDS Dryer: UART TX: %r", payload)
 
         with self.lock:
             if self.serial is None or not self.serial.is_open:
                 if not self._open_serial():
+                    logging.warning("VDS Dryer: UART TX failed: cannot open port: %s", cmd)
                     return None
 
             for attempt in range(3):
                 try:
                     line = self._exchange_once(payload, expected_prefix)
                     if line is not None:
-                        self._set_connected(True)
+                        logging.debug("VDS Dryer: UART RX for %s: %r", cmd, line)
                         return line
+                    logging.debug(
+                        "VDS Dryer: UART RX timeout for %s (attempt %d/3)",
+                        cmd,
+                        attempt + 1
+                    )
 
                 except serial.SerialException as e:
                     if "returned no data" in str(e) and attempt < 2:
                         time.sleep(0.08)
                         continue
 
-                    self._set_connected(False)
                     logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
                     return None
 
                 except Exception as e:
-                    self._set_connected(False)
                     logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
                     return None
 
@@ -708,6 +719,13 @@ class VdsDryer:
         reply = self._send_command(cmd_str)
         prefix = cmd_str.split()[0] + " ok."
         ok = bool(reply and prefix in reply)
+        logging.debug(
+            "VDS Dryer: command %s result: ok=%s refresh=%s reply=%r",
+            cmd_str,
+            ok,
+            refresh,
+            reply
+        )
 
         if ok and refresh:
             self._poll_worker()
@@ -751,12 +769,8 @@ class VdsDryer:
         if not reply or "M22 ok." not in reply:
             return None
 
-        matches = M22_RE.findall(reply)
-        if not matches:
-            logging.warning("VDS Dryer: no M22 block in reply %r", reply)
-            return None
-
-        nums = self._ints(matches[-1], CFG_LEN)
+        block = reply.split("M22 ok.", 1)[1]
+        nums = self._ints(block, CFG_LEN)
         if nums is None:
             logging.warning("VDS Dryer: invalid M22 field count in %r", reply)
             return None
@@ -796,9 +810,6 @@ class VdsDryer:
         self._run_async(self._init_hardware_and_ui)
 
     def _init_hardware_and_ui(self):
-        if not self._is_connected():
-            self._open_serial()
-
         if self.tg_notify:
             handlers = getattr(self.gcode, 'gcode_handlers', {})
             macro_upper = self.tg_macro.upper()
@@ -811,23 +822,26 @@ class VdsDryer:
                 )
                 self.tg_notify = False
 
-        if self._is_connected():
-            self._fetch_firmware_version(attempts=5)
-            self._read_m22_config()
-            self._poll_worker()
+        self._fetch_firmware_version(attempts=5)
+        self._read_m22_config()
+        self._poll_worker()
 
-            if self.cfg_hum_threshold is not None or self.cfg_hum_target is not None:
-                snap = self._snapshot()
+        if self.cfg_hum_threshold is not None or self.cfg_hum_target is not None:
+            snapshot = self._snapshot()
 
-                th = (self.cfg_hum_threshold
-                      if self.cfg_hum_threshold is not None
-                      else snap['dehumidification_threshold'])
-                tg = (self.cfg_hum_target
-                      if self.cfg_hum_target is not None
-                      else snap['target_humidity'])
+            th = (self.cfg_hum_threshold
+                    if self.cfg_hum_threshold is not None
+                    else snapshot['dehumidification_threshold'])
 
-                self._write_humidity_limits(th, tg)
+            tg = (self.cfg_hum_target
+                    if self.cfg_hum_target is not None
+                    else snapshot['target_humidity'])
 
+            self._write_humidity_limits(th, tg)
+
+        snapshot = self._snapshot()
+
+        if snapshot['data_valid']:
             msg = self._("VDS Dryer: connected (%s).", self.firmware_version)
         else:
             msg = self._("VDS Dryer: dryer not connected.")
@@ -839,6 +853,7 @@ class VdsDryer:
                 if self._sync_fluidd_category(timeout=2.0):
                     self._fluidd_synced = True
                     break
+
                 time.sleep(2.0)
 
         self.reactor.register_async_callback(lambda et: self._start_poll_timer())
@@ -876,8 +891,6 @@ class VdsDryer:
 
         if self._last_conn_state is True and self._missed_polls >= 3:
             self._last_conn_state = False
-            self._set_connected(False)
-
             with self._state_lock:
                 self.status['data_valid'] = False
 
@@ -1024,13 +1037,10 @@ class VdsDryer:
         try:
             url = "%s/server/database/item?namespace=fluidd&key=macros" % MOONRAKER_URL
 
-            try:
-                req = urllib.request.Request(url, method='GET')
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode('utf-8'))
-                    current = data.get('result', {}).get('value') or {}
-            except Exception:
-                current = {}
+            req = urllib.request.Request(url, method='GET')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                current = data.get('result', {}).get('value') or {}
 
             merged, changed = self._merge_fluidd_macros(current, macro_specs)
 
@@ -1071,7 +1081,10 @@ class VdsDryer:
                 except Exception:
                     pass
 
-            self._set_connected(False)
+        self._last_conn_state = False
+        self._missed_polls = 0
+        with self._state_lock:
+            self.status['data_valid'] = False
 
     def _get_temperature_arguments(self, gcmd):
         temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
@@ -1229,7 +1242,7 @@ class VdsDryer:
             self._read_m22_config()
 
             snap = self._snapshot()
-            lines = [self._("VDS (%s) | Connection: %s", self.firmware_version, "OK" if snap['connected'] else self._("NO"))]
+            lines = [self._("VDS (%s)", self.firmware_version)]
 
             if not snap['data_valid']:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
@@ -1250,15 +1263,15 @@ class VdsDryer:
 
         def work():
             self._poll_worker()
-            snap = self._snapshot()
+            snapshot = self._snapshot()
 
-            if not snap['connected']:
+            if not snapshot['data_valid']:
                 self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
                 return
 
             lines = [
                 self._("Chamber %s: %s", label, self._format_chamber_state(ch, include_cumulative=True))
-                for _key, label, ch in self._selected_chambers(proto_ch, snap)
+                for _key, label, ch in self._selected_chambers(proto_ch, snapshot)
             ]
 
             self._respond_async(gcmd, "\n".join(lines))
@@ -1270,19 +1283,19 @@ class VdsDryer:
 
         def work():
             self._poll_worker()
-            snap = self._snapshot()
+            snapshot = self._snapshot()
 
-            if not snap['connected']:
+            if not snapshot['data_valid']:
                 self._respond_async(gcmd, self._("VDS: dryer not responding, humidity check skipped."))
                 return
 
             cfg = self._read_m22_config()
             threshold = (cfg[0] if cfg is not None
-                         else snap['dehumidification_threshold'])
+                         else snapshot['dehumidification_threshold'])
 
             warnings = []
 
-            for _key, label, ch in self._selected_chambers(proto_ch, snap):
+            for _key, label, ch in self._selected_chambers(proto_ch, snapshot):
                 faults, _mask = self._get_chamber_faults(ch)
 
                 if faults:
