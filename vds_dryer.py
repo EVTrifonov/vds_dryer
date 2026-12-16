@@ -679,7 +679,7 @@ class VdsDryer:
 
         return text
 
-    def _send_command(self, cmd, attempts=3):
+    def _send_command(self, cmd, attempts=5):
         cmd = cmd.strip()
         command = cmd.split()[0]
         payload = (cmd + "\n").encode('ascii')
@@ -701,6 +701,7 @@ class VdsDryer:
                     )
 
                     logging.debug("VDS Dryer: UART TX: %r", payload)
+                    time.sleep(0.25)
                     ser.write(payload)
                     ser.flush()
                     
@@ -728,7 +729,7 @@ class VdsDryer:
                     logging.warning("VDS Dryer: UART error (attempt %d/%d): %s", attempt + 1, attempts, e)
                     
                     if "busy" in str(e).lower():
-                        time.sleep(0.2) 
+                        time.sleep(0.25)
                         continue
                         
                 except Exception as e:
@@ -744,7 +745,7 @@ class VdsDryer:
                             pass
                 
                 if attempt < attempts - 1:
-                    time.sleep(0.1)
+                    time.sleep(0.25)
 
             logging.warning("VDS Dryer: Command %s failed after %d attempts. Last error: %s", cmd, attempts, last_error)
             return None
