@@ -463,10 +463,11 @@ class VdsDryer:
             if not fileconfig.has_section(obj_name):
                 fileconfig.add_section(obj_name)
 
-            #fileconfig.set(obj_name, 'description', desc)
+            fileconfig.set(obj_name, 'description', desc)
             fileconfig.set(obj_name, 'gcode', body)
 
             sub_config = config.getsection(obj_name)
+            sub_config.get('description', desc)
             sub_config.get('gcode', body)
 
             macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
@@ -565,15 +566,25 @@ class VdsDryer:
             try:
                 self._respond(gcode, text, is_error=is_error)
                 
+                # Если нужен Telegram
                 if script is not None:
-                    self.reactor.register_timer(
-                        lambda et: gcode.run_script_from_command(script) or self.reactor.NEVER,
-                        self.reactor.monotonic() + 0.01
-                    )
-            except Exception:
-                logging.exception("VDS Dryer: notification error")
+                    cmd_name = script.split()[0]
 
-        self.reactor.register_async_callback(cb)
+                    if cmd_name in gcode.gcode_handlers:
+                        try:
+                            gcode.run_script_from_command(script)
+                        except Exception as e:
+                            logging.error("VDS Dryer: Telegram script execution failed: %s", e)
+                    else:
+                        logging.warning("VDS Dryer: Telegram macro '%s' not found, skipping.", cmd_name)
+                        
+            except Exception as e:
+                logging.error("VDS Dryer: Critical error in notification callback: %s", e)
+
+        try:
+            self.reactor.register_async_callback(cb)
+        except Exception as e:
+            logging.error("VDS Dryer: Failed to register notification callback: %s", e)
 
     def _build_tg_script(self, text):
         if not self.tg_notify or not text:
