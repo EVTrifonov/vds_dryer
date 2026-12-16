@@ -671,7 +671,7 @@ class VdsDryer:
         line = raw_line.decode('ascii', errors='ignore').strip()
         return line if expected_prefix in line else None
 
-    def _send_command(self, cmd):
+    def _send_command(self, cmd, attempts=3):
         payload = (cmd.strip() + "\n").encode('ascii')
         expected_prefix = cmd.split()[0] + " ok."
         logging.debug("VDS Dryer: UART TX: %r", payload)
@@ -682,20 +682,21 @@ class VdsDryer:
                     logging.warning("VDS Dryer: UART TX failed: cannot open port: %s", cmd)
                     return None
 
-            for attempt in range(3):
+            for attempt in range(attempts):
                 try:
                     line = self._exchange_once(payload, expected_prefix)
                     if line is not None:
                         logging.debug("VDS Dryer: UART RX for %s: %r", cmd, line)
                         return line
                     logging.debug(
-                        "VDS Dryer: UART RX timeout for %s (attempt %d/3)",
+                        "VDS Dryer: UART RX timeout for %s (attempt %d/%d)",
                         cmd,
-                        attempt + 1
+                        attempt + 1,
+                        attempts
                     )
 
                 except serial.SerialException as e:
-                    if "returned no data" in str(e) and attempt < 2:
+                    if "returned no data" in str(e) and attempt < attempts - 1:
                         time.sleep(0.08)
                         continue
 
@@ -731,17 +732,32 @@ class VdsDryer:
 
         fallback_version = None
 
-        for _ in range(attempts):
+        logging.info("VDS Dryer: requesting firmware version (M16), attempts=%d", attempts)
+
+        for attempt in range(attempts):
             reply = self._send_command("M16")
 
             if reply and "M16 ok." in reply:
                 version = reply[reply.find("M16 ok.") + len("M16 ok."):].strip()
+                logging.info(
+                    "VDS Dryer: M16 reply (attempt %d/%d): %r",
+                    attempt + 1,
+                    attempts,
+                    reply
+                )
 
                 if version and version.lower() not in ("unknown", "none", "null"):
                     if not any(ch.isspace() for ch in version):
                         self.firmware_version = version
+                        logging.info("VDS Dryer: firmware version detected: %s", version)
                         return version
                     fallback_version = version
+            else:
+                logging.info(
+                    "VDS Dryer: M16 no response (attempt %d/%d)",
+                    attempt + 1,
+                    attempts
+                )
 
             time.sleep(0.15)
 
@@ -834,7 +850,7 @@ class VdsDryer:
 
         snapshot = self._snapshot()
 
-        if snapshot['data_valid']:
+        if snapshot['data_valid'] or self.firmware_version != "unknown":
             msg = self._("VDS Dryer: connected (%s).", self.firmware_version)
         else:
             msg = self._("VDS Dryer: dryer not connected.")
@@ -863,16 +879,30 @@ class VdsDryer:
         return eventtime + self.poll_interval
 
     def _poll_worker(self, eventtime=None):
-        reply = self._send_command("M14")
+        for attempt in range(3):
+            reply = self._send_command("M14", attempts=1)
 
-        if reply and "M14 ok." in reply:
-            self._missed_polls = 0
-            if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
-                self._on_poll_success()
+            if reply and "M14 ok." in reply:
+                if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
+                    self._missed_polls = 0
+                    self._on_poll_success()
+                    return
+
+                logging.warning(
+                    "VDS Dryer: incomplete M14 response (attempt %d/3): %r",
+                    attempt + 1,
+                    reply
+                )
             else:
-                self._on_poll_failure()
-        else:
-            self._on_poll_failure()
+                logging.warning(
+                    "VDS Dryer: missing M14 response (attempt %d/3)",
+                    attempt + 1
+                )
+
+            if attempt < 2:
+                time.sleep(0.15)
+
+        self._on_poll_failure()
 
     def _on_poll_success(self):
         if self._last_conn_state is False:
@@ -909,7 +939,12 @@ class VdsDryer:
         b_vals = self._ints(reply[b_pos + 2:], CHAMBER_FIELDS)
 
         if a_vals is None or b_vals is None:
-            logging.warning("VDS Dryer: invalid M14 field count (A=%s, B=%s), expected %d", a_vals, b_vals, CHAMBER_FIELDS)
+            logging.warning(
+                "VDS Dryer: invalid M14 field count (A=%d, B=%d), expected %d",
+                len([int(x) for x in re.findall(r"-?\d+", reply[a_pos + 2:b_pos])]),
+                len([int(x) for x in re.findall(r"-?\d+", reply[b_pos + 2:])]),
+                CHAMBER_FIELDS
+            )
             return False
 
         chambers = {
