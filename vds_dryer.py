@@ -368,6 +368,7 @@ class VdsDryer:
     def _init_state(self):
         self.lock = threading.RLock()
         self._state_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
         self._worker_sem = threading.BoundedSemaphore(4)
 
         self.serial = None
@@ -629,14 +630,17 @@ class VdsDryer:
     #
     def _open_serial(self):
         try:
-            ser = serial.Serial(
-                port=self.serial_port,
-                baudrate=self.baudrate,
-                bytesize=serial.EIGHTBITS,
-                parity=serial.PARITY_NONE,
-                stopbits=serial.STOPBITS_ONE,
-                timeout=self.timeout
-            )
+            serial_options = {
+                'port': self.serial_port,
+                'baudrate': self.baudrate,
+                'bytesize': serial.EIGHTBITS,
+                'parity': serial.PARITY_NONE,
+                'stopbits': serial.STOPBITS_ONE,
+                'timeout': self.timeout,
+                'exclusive': False,
+            }
+
+            ser = serial.Serial(**serial_options)
         except Exception as e:
             with self.lock:
                 self.serial = None
@@ -663,16 +667,26 @@ class VdsDryer:
             return True
 
     def _exchange_once(self, payload, command):
-        self.serial.reset_input_buffer()
         self.serial.write(payload)
         self.serial.flush()
 
-        raw_line = self.serial.readline()
-        if not raw_line:
-            return None
+        deadline = time.monotonic() + self.timeout
+        while True:
+            raw_line = self.serial.readline()
+            if not raw_line:
+                return None
 
-        line = raw_line.decode('ascii', errors='ignore').strip()
-        return line if self._response_blocks(line, command) else None
+            line = raw_line.decode('ascii', errors='ignore').strip()
+            if self._response_blocks(line, command):
+                return line
+
+            logging.debug(
+                "VDS Dryer: ignoring unrelated UART response while waiting for %s: %r",
+                command,
+                line
+            )
+            if time.monotonic() >= deadline:
+                return None
 
     def _send_command(self, cmd, attempts=3):
         cmd = cmd.strip()
@@ -700,9 +714,12 @@ class VdsDryer:
                     )
 
                 except serial.SerialException as e:
-                    if "returned no data" in str(e) and attempt < attempts - 1:
-                        time.sleep(0.08)
-                        continue
+                    if "returned no data" in str(e).lower():
+                        logging.debug("VDS Dryer: UART read timed out for %s: %s", cmd, e)
+                        if attempt < attempts - 1:
+                            time.sleep(0.08)
+                            continue
+                        return None
 
                     logging.error("VDS Dryer: UART error (%s): %s", cmd, e)
                     return None
@@ -910,30 +927,37 @@ class VdsDryer:
         return eventtime + self.poll_interval
 
     def _poll_worker(self, eventtime=None):
-        for attempt in range(3):
-            reply = self._send_command("M14", attempts=1)
+        if not self._poll_lock.acquire(blocking=False):
+            logging.debug("VDS Dryer: skipped overlapping M14 poll")
+            return
 
-            if reply:
-                if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
-                    self._missed_polls = 0
-                    self._on_poll_success()
-                    return
+        try:
+            for attempt in range(3):
+                reply = self._send_command("M14", attempts=1)
 
-                logging.warning(
-                    "VDS Dryer: incomplete M14 response (attempt %d/3): %r",
-                    attempt + 1,
-                    reply
-                )
-            else:
-                logging.warning(
-                    "VDS Dryer: missing M14 response (attempt %d/3)",
-                    attempt + 1
-                )
+                if reply:
+                    if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
+                        self._missed_polls = 0
+                        self._on_poll_success()
+                        return
 
-            if attempt < 2:
-                time.sleep(0.15)
+                    logging.warning(
+                        "VDS Dryer: incomplete M14 response (attempt %d/3): %r",
+                        attempt + 1,
+                        reply
+                    )
+                else:
+                    logging.warning(
+                        "VDS Dryer: missing M14 response (attempt %d/3)",
+                        attempt + 1
+                    )
 
-        self._on_poll_failure()
+                if attempt < 2:
+                    time.sleep(0.15)
+
+            self._on_poll_failure()
+        finally:
+            self._poll_lock.release()
 
     def _on_poll_success(self):
         if self._last_conn_state is False:
