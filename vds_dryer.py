@@ -28,6 +28,9 @@ CFG_LEN = 10          # number of values in M22 / M21 block
 CHAMBER_FIELDS = 11   # number of values in M14 chamber block
 PRESET_OFFSET = 4     # index of the first preset in configuration
 
+RESPONSE_RE = re.compile(r"(?<![A-Za-z])(?P<command>M\d+)\s+(?P<status>ok)\.")
+M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*")
+
 # Order of M14 fields according to specification (fields 1..11).
 FIELD_NAMES = (
     'internal',          # 1: internal run-state, ignored
@@ -659,7 +662,7 @@ class VdsDryer:
             self._open_error_logged = False
             return True
 
-    def _exchange_once(self, payload, expected_prefix):
+    def _exchange_once(self, payload, command):
         self.serial.reset_input_buffer()
         self.serial.write(payload)
         self.serial.flush()
@@ -669,11 +672,12 @@ class VdsDryer:
             return None
 
         line = raw_line.decode('ascii', errors='ignore').strip()
-        return line if line.startswith(expected_prefix) else None
+        return line if self._response_blocks(line, command) else None
 
     def _send_command(self, cmd, attempts=3):
-        payload = (cmd.strip() + "\n").encode('ascii')
-        expected_prefix = cmd.split()[0] + " ok."
+        cmd = cmd.strip()
+        command = cmd.split()[0]
+        payload = (cmd + "\n").encode('ascii')
         logging.debug("VDS Dryer: UART TX: %r", payload)
 
         with self.lock:
@@ -684,7 +688,7 @@ class VdsDryer:
 
             for attempt in range(attempts):
                 try:
-                    line = self._exchange_once(payload, expected_prefix)
+                    line = self._exchange_once(payload, command)
                     if line is not None:
                         logging.debug("VDS Dryer: UART RX for %s: %r", cmd, line)
                         return line
@@ -711,8 +715,7 @@ class VdsDryer:
 
     def _exec_uart_cmd(self, cmd_str, refresh=True):
         reply = self._send_command(cmd_str)
-        prefix = cmd_str.split()[0] + " ok."
-        ok = bool(reply and prefix in reply)
+        ok = bool(reply)
         logging.debug(
             "VDS Dryer: command %s result: ok=%s refresh=%s reply=%r",
             cmd_str,
@@ -737,8 +740,9 @@ class VdsDryer:
         for attempt in range(attempts):
             reply = self._send_command("M16")
 
-            if reply and "M16 ok." in reply:
-                version = reply[reply.find("M16 ok.") + len("M16 ok."):].strip()
+            blocks = self._response_blocks(reply or "", "M16")
+            if blocks:
+                version = next((block.strip() for block in reversed(blocks) if block.strip()), "")
                 logging.info(
                     "VDS Dryer: M16 reply (attempt %d/%d): %r",
                     attempt + 1,
@@ -769,26 +773,53 @@ class VdsDryer:
     # M21 / M22
     @staticmethod
     def _ints(block, expected):
-        vals = [int(x) for x in re.findall(r"-?\d+", block)]
+        text = block.strip()
+        if not re.fullmatch(r"-?\d+(?:\s+-?\d+)*", text):
+            return None
+
+        vals = [int(value) for value in text.split()]
         return vals if len(vals) == expected else None
 
+    @staticmethod
+    def _response_blocks(reply, command):
+        markers = list(RESPONSE_RE.finditer(reply))
+        blocks = []
+        
+        for index, marker in enumerate(markers):
+            if marker.group('command') != command or marker.group('status') != 'ok':
+                continue
+
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(reply)
+            blocks.append(reply[marker.end():end])
+
+        return blocks
+
     def _read_m22_config(self):
-        reply = self._send_command("M22")
+        for attempt in range(3):
+            reply = self._send_command("M22", attempts=1)
 
-        if not reply or "M22 ok." not in reply:
-            return None
+            nums = None
+            for block in reversed(self._response_blocks(reply or "", "M22")):
+                nums = self._ints(block, CFG_LEN)
+                if nums is not None:
+                    break
 
-        block = reply.split("M22 ok.", 1)[1]
-        nums = self._ints(block, CFG_LEN)
-        if nums is None:
-            logging.warning("VDS Dryer: invalid M22 field count in %r", reply)
-            return None
+            if nums is not None:
+                with self._state_lock:
+                    self.status['dehumidification_threshold'] = nums[0]
+                    self.status['target_humidity'] = nums[1]
 
-        with self._state_lock:
-            self.status['dehumidification_threshold'] = nums[0]
-            self.status['target_humidity'] = nums[1]
+                return nums
 
-        return nums
+            logging.warning(
+                "VDS Dryer: no complete M22 config block (attempt %d/3): %r",
+                attempt + 1,
+                reply
+            )
+            if attempt < 2:
+                time.sleep(0.15)
+
+        return None
 
     def _send_m21_config(self, cfg_list):
         c = [int(round(x)) for x in cfg_list]
@@ -799,7 +830,7 @@ class VdsDryer:
 
         cmd = "M21 A%d B%d C%d D%d E%d F%d G%d H%d I%d J%d" % tuple(c)
         reply = self._send_command(cmd)
-        return bool(reply and "M21 ok." in reply)
+        return bool(self._response_blocks(reply or "", "M21"))
 
     def _write_humidity_limits(self, threshold, target):
         cur_cfg = self._read_m22_config()
@@ -882,7 +913,7 @@ class VdsDryer:
         for attempt in range(3):
             reply = self._send_command("M14", attempts=1)
 
-            if reply and "M14 ok." in reply:
+            if reply:
                 if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
                     self._missed_polls = 0
                     self._on_poll_success()
@@ -928,34 +959,26 @@ class VdsDryer:
         return data
 
     def _parse_m14(self, reply, eventtime):
-        prefix = "M14 ok."
-        if not reply.startswith(prefix):
-            logging.warning("VDS Dryer: unexpected M14 response prefix: %r", reply)
+        chambers = None
+        for block in reversed(self._response_blocks(reply, "M14")):
+            match = M14_BLOCK_RE.fullmatch(block)
+            if match is None:
+                continue
+
+            a_vals = self._ints(match.group(1), CHAMBER_FIELDS)
+            b_vals = self._ints(match.group(2), CHAMBER_FIELDS)
+            if a_vals is None or b_vals is None:
+                continue
+
+            chambers = {
+                'a': self._map_fields(a_vals),
+                'b': self._map_fields(b_vals),
+            }
+            break
+
+        if chambers is None:
+            logging.warning("VDS Dryer: no complete M14 A/B block in reply %r", reply)
             return False
-
-        a_pos = reply.find("A:", len(prefix))
-        b_pos = reply.find("B:", a_pos + 2) if a_pos >= 0 else -1
-
-        if a_pos < 0 or b_pos < 0 or b_pos <= a_pos:
-            logging.warning("VDS Dryer: no M14 A/B blocks in reply %r", reply)
-            return False
-
-        a_vals = self._ints(reply[a_pos + 2:b_pos], CHAMBER_FIELDS)
-        b_vals = self._ints(reply[b_pos + 2:], CHAMBER_FIELDS)
-
-        if a_vals is None or b_vals is None:
-            logging.warning(
-                "VDS Dryer: invalid M14 field count (A=%d, B=%d), expected %d",
-                len([int(x) for x in re.findall(r"-?\d+", reply[a_pos + 2:b_pos])]),
-                len([int(x) for x in re.findall(r"-?\d+", reply[b_pos + 2:])]),
-                CHAMBER_FIELDS
-            )
-            return False
-
-        chambers = {
-            'a': self._map_fields(a_vals),
-            'b': self._map_fields(b_vals),
-        }
 
         with self._state_lock:
             self.status['chamber_a'] = chambers['a']
