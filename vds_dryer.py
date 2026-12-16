@@ -647,14 +647,14 @@ class VdsDryer:
         cmd = cmd.strip()
         command = cmd.split()[0]
         payload = (cmd + "\n").encode('ascii')
-        
+
         with self.lock:
             last_error = None
             
             for attempt in range(attempts):
-                serial = None
+                ser = None
                 try:
-                    serial = serial.Serial(
+                    ser = serial.Serial(
                         port=self.serial_port,
                         baudrate=self.baudrate,
                         bytesize=serial.EIGHTBITS,
@@ -664,14 +664,13 @@ class VdsDryer:
                         exclusive=False
                     )
 
-                    logging.debug("VDS Dryer: UART TX: %r", payload)                    
-                    serial.write(payload)
-                    serial.flush()
+                    logging.debug("VDS Dryer: UART TX: %r", payload)
+                    ser.write(payload)
+                    ser.flush()
                     
                     deadline = time.monotonic() + self.timeout
-
                     while True:
-                        raw_line = serial.readline()
+                        raw_line = ser.readline()
                         if not raw_line:
                             break
                         
@@ -702,9 +701,9 @@ class VdsDryer:
                     break
                 
                 finally:
-                    if serial is not None and serial.is_open:
+                    if ser is not None and ser.is_open:
                         try:
-                            serial.close()
+                            ser.close()
                         except Exception:
                             pass
                 
