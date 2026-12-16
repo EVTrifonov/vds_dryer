@@ -464,8 +464,10 @@ class VdsDryer:
             if not fileconfig.has_section(obj_name):
                 fileconfig.add_section(obj_name)
 
-            fileconfig.set(obj_name, 'description', desc)
             fileconfig.set(obj_name, 'gcode', body)
+
+            sub_config = config.getsection(obj_name)
+            sub_config.get('gcode', body)
 
             macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
 
