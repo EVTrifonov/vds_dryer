@@ -555,6 +555,32 @@ class VdsDryer:
 
         self.reactor.register_async_callback(cb)
 
+    def _schedule_telegram_script(self, script):
+        cmd_name = script.split()[0]
+        deadline = self.reactor.monotonic() + 10.0
+
+        def cb(eventtime):
+            handler = self.gcode.gcode_handlers.get(cmd_name)
+            macro = getattr(handler, '__self__', None)
+
+            if getattr(macro, 'in_script', False):
+                if eventtime >= deadline:
+                    logging.error(
+                        "VDS Dryer: Telegram macro '%s' stayed active; notification was dropped",
+                        cmd_name
+                    )
+                    return self.reactor.NEVER
+                return eventtime + 0.1
+
+            try:
+                self.gcode.run_script_from_command(script)
+            except Exception as e:
+                logging.error("VDS Dryer: Telegram script execution failed: %s", e)
+
+            return self.reactor.NEVER
+
+        self.reactor.register_timer(cb, self.reactor.monotonic() + 0.1)
+
     def _notify_async(self, text, is_error=False, telegram=False):
         if not text:
             return
@@ -566,15 +592,11 @@ class VdsDryer:
             try:
                 self._respond(gcode, text, is_error=is_error)
                 
-                # Если нужен Telegram
                 if script is not None:
                     cmd_name = script.split()[0]
 
                     if cmd_name in gcode.gcode_handlers:
-                        try:
-                            gcode.run_script_from_command(script)
-                        except Exception as e:
-                            logging.error("VDS Dryer: Telegram script execution failed: %s", e)
+                        self._schedule_telegram_script(script)
                     else:
                         logging.warning("VDS Dryer: Telegram macro '%s' not found, skipping.", cmd_name)
                         
