@@ -464,6 +464,7 @@ class VdsDryer:
             if not fileconfig.has_section(obj_name):
                 fileconfig.add_section(obj_name)
 
+            fileconfig.set(obj_name, 'description', desc)
             fileconfig.set(obj_name, 'gcode', body)
 
             macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
@@ -874,7 +875,7 @@ class VdsDryer:
         cur_cfg[index] = int(value)
         
         if self._send_m21_config(cur_cfg):
-            self._read_m22_config() # Refresh state
+            self._read_m22_config()
             return True
         return False
 
@@ -1295,9 +1296,10 @@ class VdsDryer:
 
         def work():
             if self._set_config_flag(2, en):
-                self._respond_async(gcmd, self._("VDS: sound on finish=%d", en))
+                state_str = self._("ON") if en else self._("OFF")
+                self._respond_async(gcmd, self._("VDS: sound on finish is %s", state_str))
             else:
-                self._respond_async(gcmd, self._("VDS: failed to set sound (M21)"), is_error=True)
+                self._respond_async(gcmd, self._("VDS: failed to set sound on finish flag (M21)"), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
@@ -1306,9 +1308,10 @@ class VdsDryer:
 
         def work():
             if self._set_config_flag(3, en):
-                self._respond_async(gcmd, self._("VDS: notification on finish=%d", en))
+                state_str = self._("ON") if en else self._("OFF")
+                self._respond_async(gcmd, self._("VDS: notification on finish is %s", state_str))
             else:
-                self._respond_async(gcmd, self._("VDS: failed to set notification (M21)"), is_error=True)
+                self._respond_async(gcmd, self._("VDS: failed to set notification on finish flag (M21)"), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
@@ -1348,7 +1351,7 @@ class VdsDryer:
             self._respond_async(
                 gcmd,
                 self._(
-                    "VDS Config: dehumidification: %d%%/%d%%\n"
+                    "VDS Config: start dehumidification: %d%%, target: %d%%\n"
                     "Finish sound: %s | Notify sound: %s\n"
                     "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
                     start_hum, target_hum,
