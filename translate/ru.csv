@@ -54,10 +54,18 @@ VDS: failed to write humidity thresholds (M21);VDS: не удалось запи
 VDS: failed to read configuration (M22);VDS: не удалось прочитать конфигурацию (M22)
 VDS: preset %d saved (%d°C, %s);VDS: пресет %d сохранён (%d°C, %s)
 VDS: failed to save preset %d (M21);VDS: не удалось сохранить пресет %d (M21)
-VDS Config: start dehumidification: %d%%, target: %d%%\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация: старт осушения: %d%%, целевая: %d%%\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
+Sound on finish (ENABLE: 0/1);Звук по завершении сушки (ENABLE: 0/1)
+Notification on finish (ENABLE: 0/1);Уведомление по завершении сушки (ENABLE: 0/1)
+VDS: sound on finish=%d;VDS: звук по завершении=%d
+VDS: failed to set sound (M21);VDS: не удалось установить звук (M21)
+VDS: notification on finish=%d;VDS: уведомление по завершении=%d
+VDS: failed to set notification (M21);VDS: не удалось установить уведомление (M21)
+VDS Config: dehumidification: %d%%/%d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация: осушение: %d%%/%d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
 VDS: operating counters cleared;VDS: счетчики наработки сброшены
 VDS: failed to clear counters (reply: %s);VDS: ошибка сброса счётчиков (ответ: %s)
 VDS (%s) | Connection: %s;VDS (%s) | Связь: %s
+ON;ВКЛ
+OFF;ВЫКЛ
 NO;НЕТ
 WARNING: chamber data not received (check M14 response format);ВНИМАНИЕ: данные камер не получены (проверьте формат ответа M14)
 Chamber %s: %d°C, humidity %d%%, %s;Камера %s: %d°C, влажность %d%%, %s

@@ -29,7 +29,7 @@ CHAMBER_FIELDS = 11   # number of values in M14 chamber block
 PRESET_OFFSET = 4     # index of the first preset in configuration
 
 RESPONSE_RE = re.compile(r"(?<![A-Za-z])(?P<command>M\d+)\s+(?P<status>ok)\.")
-M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*")
+M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*$")
 
 # Order of M14 fields according to specification (fields 1..11).
 FIELD_NAMES = (
@@ -314,6 +314,16 @@ class VdsDryer:
              "{% set tg = params.TARGET|default(printer.vds_dryer.target_humidity) %}\n"
              "{cmd} THRESHOLD={th} TARGET={tg}"),
 
+            ('VDS_SET_FINISH_SOUND',
+             self._("Sound on finish (ENABLE: 0/1)"),
+             "{% set en = params.ENABLE|default(1) %}\n"
+             "{cmd} ENABLE={en}"),
+                
+            ('VDS_SET_FINISH_NOTIFY',
+             self._("Notification on finish (ENABLE: 0/1)"),
+             "{% set en = params.ENABLE|default(1) %}\n"
+             "{cmd} ENABLE={en}"),
+
             ('VDS_SET_PRESET',
              self._("Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)"),
              "{% set p = params.PRESET|default(1) %}\n"
@@ -379,6 +389,8 @@ class VdsDryer:
             'data_valid': False,
             'dehumidification_threshold': 50,
             'target_humidity': 30,
+            'finish_sound_enabled': 1, # Flag C
+            'finish_notify_enabled': 1, # Flag D
             'chamber_a': self._empty_chamber(),
             'chamber_b': self._empty_chamber(),
         }
@@ -415,6 +427,8 @@ class VdsDryer:
                 'data_valid': self.status['data_valid'],
                 'dehumidification_threshold': self.status['dehumidification_threshold'],
                 'target_humidity': self.status['target_humidity'],
+                'finish_sound_enabled': self.status['finish_sound_enabled'],
+                'finish_notify_enabled': self.status['finish_notify_enabled'],
                 'chamber_a': dict(self.status['chamber_a']),
                 'chamber_b': dict(self.status['chamber_b']),
             }
@@ -825,6 +839,8 @@ class VdsDryer:
                 with self._state_lock:
                     self.status['dehumidification_threshold'] = nums[0]
                     self.status['target_humidity'] = nums[1]
+                    self.status['finish_sound_enabled'] = nums[2]
+                    self.status['finish_notify_enabled'] = nums[3]
 
                 return nums
 
@@ -848,6 +864,19 @@ class VdsDryer:
         cmd = "M21 A%d B%d C%d D%d E%d F%d G%d H%d I%d J%d" % tuple(c)
         reply = self._send_command(cmd)
         return bool(self._response_blocks(reply or "", "M21"))
+
+    def _set_config_flag(self, index, value):
+        """Helper to set a specific flag (C=2, D=3) in M21 config."""
+        cur_cfg = self._read_m22_config()
+        if cur_cfg is None:
+            return False
+        
+        cur_cfg[index] = int(value)
+        
+        if self._send_m21_config(cur_cfg):
+            self._read_m22_config() # Refresh state
+            return True
+        return False
 
     def _write_humidity_limits(self, threshold, target):
         cur_cfg = self._read_m22_config()
@@ -1261,6 +1290,28 @@ class VdsDryer:
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
+    def cmd_VDS_SET_FINISH_SOUND(self, gcmd):
+        en = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
+
+        def work():
+            if self._set_config_flag(2, en):
+                self._respond_async(gcmd, self._("VDS: sound on finish=%d", en))
+            else:
+                self._respond_async(gcmd, self._("VDS: failed to set sound (M21)"), is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def cmd_VDS_SET_FINISH_NOTIFY(self, gcmd):
+        en = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
+
+        def work():
+            if self._set_config_flag(3, en):
+                self._respond_async(gcmd, self._("VDS: notification on finish=%d", en))
+            else:
+                self._respond_async(gcmd, self._("VDS: failed to set notification (M21)"), is_error=True)
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
     def cmd_VDS_SET_PRESET(self, gcmd):
         preset_num = gcmd.get_int('PRESET', PRESET_MIN, minval=PRESET_MIN, maxval=PRESET_MAX)
         temp, mins = self._get_temperature_arguments(gcmd)
@@ -1290,21 +1341,24 @@ class VdsDryer:
             if config is None:
                 self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
                 return
-
-            start_hum, target_hum, _c, _d, p1_t, p1_m, p2_t, p2_m, p3_t, p3_m = config
-
+            
+            # config: [th, tg, C, D, p1t, p1m, p2t, p2m, p3t, p3m]
+            start_hum, target_hum, buzzer, notify, p1_t, p1_m, p2_t, p2_m, p3_t, p3_m = config
+            
             self._respond_async(
                 gcmd,
                 self._(
-                    "VDS Config: start dehumidification: %d%%, target: %d%%\n"
+                    "VDS Config: dehumidification: %d%%/%d%%\n"
+                    "Finish sound: %s | Notify sound: %s\n"
                     "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
                     start_hum, target_hum,
+                    self._("ON") if buzzer else self._("OFF"),
+                    self._("ON") if notify else self._("OFF"),
                     p1_t, self._hms(p1_m),
                     p2_t, self._hms(p2_m),
                     p3_t, self._hms(p3_m)
                 )
             )
-
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def cmd_VDS_CLEAR_COUNTERS(self, gcmd):
