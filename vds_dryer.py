@@ -560,8 +560,7 @@ class VdsDryer:
         deadline = self.reactor.monotonic() + 10.0
 
         def cb(eventtime):
-            handler = self.gcode.gcode_handlers.get(cmd_name)
-            macro = getattr(handler, '__self__', None)
+            macro = self.printer.lookup_object('gcode_macro ' + cmd_name, None)
 
             if getattr(macro, 'in_script', False):
                 if eventtime >= deadline:
