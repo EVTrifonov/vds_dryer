@@ -1088,16 +1088,38 @@ class VdsDryer:
             if proto_ch in (CH_B, CH_BOTH):
                 self.status['chamber_b']['target_temperature'] = temp
 
+    def _format_start_response(self, proto_ch, temp, mins, snap, preset_num=None):
+        lines = []
+        for label, chamber in self._selected_chambers(proto_ch, snap):
+            current_temp = (
+                self._("%d°C", chamber['temperature'])
+                if snap['data_valid'] else "?°C"
+            )
+            if preset_num is None:
+                line = self._(
+                    "VDS Chamber %s: drying started [T=%s → %d°C, %s]",
+                    label, current_temp, temp, self._hms(mins)
+                )
+            else:
+                line = self._(
+                    "VDS Chamber %s: started preset %d [T=%s → %d°C, %s]",
+                    label, preset_num, current_temp, temp, self._hms(mins)
+                )
+            lines.append(line)
+        return "\n".join(lines)
+
     def cmd_VDS_START(self, gcmd):
-        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+        proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
         temp, mins = self._get_temperature_arguments(gcmd)
 
         def work():
+            self._poll_worker(wait_for_lock=True)
+            before_start = self._snapshot()
             ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
 
             if ok:
                 self._set_chamber_target(proto_ch, temp)
-                self._respond_async(gcmd, self._("VDS Chamber %s: drying started [%d°C, %s]", label, temp, self._hms(mins)))
+                self._respond_async(gcmd, self._format_start_response(proto_ch, temp, mins, before_start))
             else:
                 self._respond_async(gcmd, self._("VDS: failed to start drying (reply: %s)", reply), is_error=True)
 
@@ -1108,6 +1130,8 @@ class VdsDryer:
         proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
 
         def work():
+            self._poll_worker(wait_for_lock=True)
+            before_start = self._snapshot()
             cur_cfg = self._read_m22_config()
 
             if cur_cfg is None:
@@ -1121,7 +1145,7 @@ class VdsDryer:
 
             if ok:
                 self._set_chamber_target(proto_ch, temp)
-                self._respond_async(gcmd, self._("VDS Chamber %s: started preset %d [%d°C, %s]", label, preset_num, temp, self._hms(mins)))
+                self._respond_async(gcmd, self._format_start_response(proto_ch, temp, mins, before_start, preset_num))
             else:
                 self._respond_async(gcmd, self._("VDS Chamber %s: failed to start preset %d (reply: %s)", label, preset_num, reply), is_error=True)
 
@@ -1263,7 +1287,7 @@ class VdsDryer:
                 if ch['state'] == STATE_OFF:
                     temperature = self._("%d°C", ch['temperature'])
                 elif ch['target_temperature'] is None:
-                    temperature = self._("%d°C (target unknown)", ch['temperature'])
+                    temperature = self._("%d°C → ?°C", ch['temperature'])
                 else:
                     temperature = self._("%d°C → %d°C", ch['temperature'], ch['target_temperature'])
                 lines.append(self._(
