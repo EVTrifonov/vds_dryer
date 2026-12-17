@@ -129,6 +129,18 @@ class VdsDryer:
 
         return self._("%d min", m)
 
+    def _on_off(self, enabled):
+        return self._("ON") if enabled else self._("OFF")
+
+    def _format_temperature_range(self, current, target):
+        if current is None and target is None:
+            return self._("?°C → ?°C")
+        if current is None:
+            return self._("?°C → %d°C", target)
+        if target is None:
+            return self._("%d°C → ?°C", current)
+        return self._("%d°C → %d°C", current, target)
+
     def _build_macro_specs(self):
         ch_hint = self._("CHAMBER: 0/AB=Both, 1/A=Chamber A, 2/B=Chamber B")
 
@@ -1091,19 +1103,19 @@ class VdsDryer:
     def _format_start_response(self, proto_ch, temp, mins, snap, preset_num=None):
         lines = []
         for label, chamber in self._selected_chambers(proto_ch, snap):
-            current_temp = (
-                self._("%d°C", chamber['temperature'])
-                if snap['data_valid'] else "?°C"
+            temperature_range = self._format_temperature_range(
+                chamber['temperature'] if snap['data_valid'] else None,
+                temp
             )
             if preset_num is None:
                 line = self._(
-                    "VDS Chamber %s: drying started [T=%s → %d°C, %s]",
-                    label, current_temp, temp, self._hms(mins)
+                    "VDS Chamber %s: drying started [T=%s, %s]",
+                    label, temperature_range, self._hms(mins)
                 )
             else:
                 line = self._(
-                    "VDS Chamber %s: started preset %d [T=%s → %d°C, %s]",
-                    label, preset_num, current_temp, temp, self._hms(mins)
+                    "VDS Chamber %s: started preset %d [T=%s, %s]",
+                    label, preset_num, temperature_range, self._hms(mins)
                 )
             lines.append(line)
         return "\n".join(lines)
@@ -1188,7 +1200,7 @@ class VdsDryer:
             snapshot = self._snapshot()
             messages = []
             for chamber_label, chamber in self._selected_chambers(proto_ch, snapshot):
-                state = self._("ON") if chamber['humidity_mode'] else self._("OFF")
+                state = self._on_off(chamber['humidity_mode'])
                 msg = self._("VDS Chamber %s: humidity control is %s", chamber_label, state)
                 if en == 0:
                     msg += " " + self._("(chamber stopped)")
@@ -1204,8 +1216,8 @@ class VdsDryer:
             "Finish sound: %s | Notify sound: %s\n"
             "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
             start_hum, target_hum,
-            self._("ON") if buzzer else self._("OFF"),
-            self._("ON") if notify else self._("OFF"),
+            self._on_off(buzzer),
+            self._on_off(notify),
             p1_t, self._hms(p1_m),
             p2_t, self._hms(p2_m),
             p3_t, self._hms(p3_m)
@@ -1281,15 +1293,15 @@ class VdsDryer:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
 
             for label, ch in self._selected_chambers(CH_BOTH, snap):
-                humidity_mode = self._("ON") if ch['humidity_mode'] else self._("OFF")
+                humidity_mode = self._on_off(ch['humidity_mode'])
                 if not snap['data_valid']:
                     humidity_mode = self._("unknown")
                 if ch['state'] == STATE_OFF:
                     temperature = self._("%d°C", ch['temperature'])
-                elif ch['target_temperature'] is None:
-                    temperature = self._("%d°C → ?°C", ch['temperature'])
                 else:
-                    temperature = self._("%d°C → %d°C", ch['temperature'], ch['target_temperature'])
+                    temperature = self._format_temperature_range(
+                        ch['temperature'], ch['target_temperature']
+                    )
                 lines.append(self._(
                     "Chamber %s: %s, humidity %d%% (humidity control %s), %s",
                     label, temperature, ch['humidity'], humidity_mode,
