@@ -260,6 +260,7 @@ class VdsDryer:
             'state': STATE_OFF,
             'humidity': 0,
             'temperature': 0,
+            'target_temperature': None,
             'remaining_min': 0,
             'humidity_mode': 0,
             'cumulative_min': 0,
@@ -903,6 +904,11 @@ class VdsDryer:
             return False
 
         with self._state_lock:
+            for key in ('a', 'b'):
+                previous = self.status['chamber_' + key].get('target_temperature')
+                chambers[key]['target_temperature'] = (
+                    None if chambers[key]['state'] == STATE_OFF else previous
+                )
             self.status['chamber_a'] = chambers['a']
             self.status['chamber_b'] = chambers['b']
             self.status['data_valid'] = True
@@ -926,7 +932,7 @@ class VdsDryer:
 
             if prev_state is not None and cur_state != prev_state:
                 self._notify(self._(
-                    "VDS [Chamber %s]: %s (T=%d°C, humidity=%d%%)",
+                    "VDS Chamber %s: %s (T=%d°C, humidity=%d%%)",
                     label,
                     self._format_chamber_state(ch),
                     ch['temperature'],
@@ -945,7 +951,7 @@ class VdsDryer:
                     self._last_progress_notify[key] = eventtime
 
                     self._notify(self._(
-                        "VDS [Chamber %s]: T=%d°C, humidity=%d%%, %s left",
+                        "VDS Chamber %s: T=%d°C, humidity=%d%%, %s left",
                         label,
                         ch['temperature'],
                         ch['humidity'],
@@ -957,7 +963,7 @@ class VdsDryer:
             faults, fault_mask = self._get_chamber_faults(ch)
 
             if fault_mask != 0 and fault_mask != self._prev_faults[key]:
-                self._notify(self._("VDS FAULT [Chamber %s]: %s", label, ", ".join(faults)), is_error=True)
+                self._notify(self._("VDS Chamber %s FAULT: %s", label, ", ".join(faults)), is_error=True)
 
             self._prev_faults[key] = fault_mask
 
@@ -1075,6 +1081,13 @@ class VdsDryer:
         mins = gcmd.get_int('MINS', self.default_time, minval=TIME_MIN, maxval=TIME_MAX)
         return temp, mins
 
+    def _set_chamber_target(self, proto_ch, temp):
+        with self._state_lock:
+            if proto_ch in (CH_A, CH_BOTH):
+                self.status['chamber_a']['target_temperature'] = temp
+            if proto_ch in (CH_B, CH_BOTH):
+                self.status['chamber_b']['target_temperature'] = temp
+
     def cmd_VDS_START(self, gcmd):
         proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
         temp, mins = self._get_temperature_arguments(gcmd)
@@ -1083,7 +1096,8 @@ class VdsDryer:
             ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
 
             if ok:
-                self._respond_async(gcmd, self._("VDS: drying started [Chamber: %s, %d°C, %s]", label, temp, self._hms(mins)))
+                self._set_chamber_target(proto_ch, temp)
+                self._respond_async(gcmd, self._("VDS Chamber %s: drying started [%d°C, %s]", label, temp, self._hms(mins)))
             else:
                 self._respond_async(gcmd, self._("VDS: failed to start drying (reply: %s)", reply), is_error=True)
 
@@ -1106,9 +1120,10 @@ class VdsDryer:
             ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
 
             if ok:
-                self._respond_async(gcmd, self._("VDS: started preset %d [Chamber: %s, %d°C, %s]", preset_num, label, temp, self._hms(mins)))
+                self._set_chamber_target(proto_ch, temp)
+                self._respond_async(gcmd, self._("VDS Chamber %s: started preset %d [%d°C, %s]", label, preset_num, temp, self._hms(mins)))
             else:
-                self._respond_async(gcmd, self._("VDS: failed to start preset %d (reply: %s)", preset_num, reply), is_error=True)
+                self._respond_async(gcmd, self._("VDS Chamber %s: failed to start preset %d (reply: %s)", label, preset_num, reply), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
@@ -1126,10 +1141,10 @@ class VdsDryer:
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def cmd_VDS_STOP(self, gcmd):
-        self._simple_chamber_cmd(gcmd, "M11 C%d", "VDS: drying stopped [Chamber: %s]")
+        self._simple_chamber_cmd(gcmd, "M11 C%d", "VDS Chamber %s: drying stopped")
 
     def cmd_VDS_PAUSE(self, gcmd):
-        self._simple_chamber_cmd(gcmd, "M12 C%d", "VDS: drying paused [Chamber: %s]")
+        self._simple_chamber_cmd(gcmd, "M12 C%d", "VDS Chamber %s: drying paused")
 
     def cmd_VDS_HUMIDITY_MODE(self, gcmd):
         proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
@@ -1150,7 +1165,7 @@ class VdsDryer:
             messages = []
             for chamber_label, chamber in self._selected_chambers(proto_ch, snapshot):
                 state = self._("ON") if chamber['humidity_mode'] else self._("OFF")
-                msg = self._("VDS: Chamber %s: humidity control is %s", chamber_label, state)
+                msg = self._("VDS Chamber %s: humidity control is %s", chamber_label, state)
                 if en == 0:
                     msg += " " + self._("(chamber stopped)")
                 messages.append(msg)
@@ -1245,9 +1260,15 @@ class VdsDryer:
                 humidity_mode = self._("ON") if ch['humidity_mode'] else self._("OFF")
                 if not snap['data_valid']:
                     humidity_mode = self._("unknown")
+                if ch['state'] == STATE_OFF:
+                    temperature = self._("%d°C", ch['temperature'])
+                elif ch['target_temperature'] is None:
+                    temperature = self._("%d°C (target unknown)", ch['temperature'])
+                else:
+                    temperature = self._("%d°C → %d°C", ch['temperature'], ch['target_temperature'])
                 lines.append(self._(
-                    "Chamber %s: %d°C, humidity %d%% (humidity control %s), %s",
-                    label, ch['temperature'], ch['humidity'], humidity_mode,
+                    "Chamber %s: %s, humidity %d%% (humidity control %s), %s",
+                    label, temperature, ch['humidity'], humidity_mode,
                     self._format_chamber_state(ch)
                 ))
 
