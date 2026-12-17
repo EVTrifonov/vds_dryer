@@ -163,14 +163,14 @@ class VdsDryer:
             ('VDS_HUMIDITY_MODE',
              self._("Humidity auto-mode (%s | ENABLE: 0/1). ENABLE=0 also stops the chamber", ch_hint),
              "{% set ch = params.CHAMBER|default('0') %}\n"
-             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={{ params.ENABLE }}{% endif %}"),
+             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={params.ENABLE}{% endif %}"),
 
             ('VDS_CONFIG',
              self._("Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)"),
-             "{cmd}{% if params.THRESHOLD is defined %} THRESHOLD={{ params.THRESHOLD }}{% endif %}"
-             "{% if params.TARGET is defined %} TARGET={{ params.TARGET }}{% endif %}"
-             "{% if params.SOUND is defined %} SOUND={{ params.SOUND }}{% endif %}"
-             "{% if params.NOTIFY is defined %} NOTIFY={{ params.NOTIFY }}{% endif %}"),
+             "{cmd}{% if params.THRESHOLD is defined %} THRESHOLD={params.THRESHOLD}{% endif %}"
+             "{% if params.TARGET is defined %} TARGET={params.TARGET}{% endif %}"
+             "{% if params.SOUND is defined %} SOUND={params.SOUND}{% endif %}"
+             "{% if params.NOTIFY is defined %} NOTIFY={params.NOTIFY}{% endif %}"),
 
             ('VDS_SET_PRESET',
              self._("Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)"),
