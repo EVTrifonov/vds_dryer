@@ -162,11 +162,20 @@ class VdsDryer:
 
             ('VDS_HUMIDITY_MODE',
              self._("Humidity auto-mode (%s | ENABLE: 0/1, omit ENABLE to show current mode). ENABLE=0 also stops the chamber", ch_hint),
-             "{cmd} {rawparams}"),
+             "{% set ch = params.CHAMBER|default('0') %}\n"
+             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={params.ENABLE}{% endif %}"),
 
             ('VDS_CONFIG',
              self._("Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)"),
-             "{cmd} {rawparams}"),
+             "{% set _threshold = params.THRESHOLD|default(none) %}\n"
+             "{% set _target = params.TARGET|default(none) %}\n"
+             "{% set _sound = params.SOUND|default(none) %}\n"
+             "{% set _notify = params.NOTIFY|default(none) %}\n"
+             "{cmd}"
+             "{% if _threshold is not none %} THRESHOLD={_threshold}{% endif %}"
+             "{% if _target is not none %} TARGET={_target}{% endif %}"
+             "{% if _sound is not none %} SOUND={_sound}{% endif %}"
+             "{% if _notify is not none %} NOTIFY={_notify}{% endif %}"),
 
             ('VDS_SET_PRESET',
              self._("Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)"),
