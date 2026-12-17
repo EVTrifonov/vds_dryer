@@ -35,6 +35,7 @@ Start drying using preset (PRESET: 1..3 | %s);Запуск сушки по пр�
 Stop drying (%s);Остановка сушки (%s)
 thermistor;термистор
 timer drying (%s left);сушка по таймеру (осталось %s)
+unknown;неизвестно
 VDS (%s) | Connection: %s;VDS (%s) | Связь: %s
 VDS [Chamber %s]: %s (T=%d°C, humidity=%d%%);VDS [Камера %s]: %s (T=%d°C, влажность=%d%%)
 VDS [Chamber %s]: T=%d°C, humidity=%d%%, %s left;VDS [Камера %s]: T=%d°C, влажность=%d%%, осталось %s
@@ -46,6 +47,7 @@ VDS Dryer: dryer not connected.;VDS Dryer: сушилка не подключе�
 VDS FAULT [Chamber %s]: %s;VDS ОШИБКА [Камера %s]: %s
 VDS Pre-print check: no faults, humidity is normal.;VDS Проверка перед печатью: ошибок нет, влажность в норме.
 VDS Pre-print recommendation:;VDS Рекомендация перед печатью:
+VDS: Chamber %s: humidity control is %s;VDS: Камера %s: контроль влажности %s
 VDS: dryer not responding, humidity check skipped.;VDS: сушилка не отвечает, проверка влажности пропущена.
 VDS: drying paused [Chamber: %s];VDS: пауза сушки [Камера: %s]
 VDS: drying started [Chamber: %s, %d°C, %s];VDS: старт сушки [Камера: %s, %d°C, %s]
@@ -65,7 +67,6 @@ VDS: failed to switch mode (reply: %s);VDS: ошибка переключени�
 VDS: failed to write configuration (M21);VDS: не удалось записать конфигурацию (M21)
 VDS: fan control error (reply: %s);VDS: ошибка управления вентиляторами (ответ: %s)
 VDS: fans=%d;VDS: вентиляторы=%d
-VDS: humidity control=%s [Chamber: %s];VDS: контроль влажности=%s [Камера: %s]
 VDS: internal error: %s;VDS: внутренняя ошибка: %s
 VDS: invalid chamber '%s'. Allowed: 0, AB, A+B, 1/A, 2/B;VDS: некорректная камера '%s'. Допустимо: 0, AB, A+B, 1/A, 2/B
 VDS: M17 is blocked. Firmware can only be updated via the printer.;VDS: M17 заблокирован. Прошивка обновляется только через принтер.

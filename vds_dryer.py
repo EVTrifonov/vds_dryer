@@ -618,6 +618,7 @@ class VdsDryer:
             return self.firmware_version
 
         fallback_version = None
+        min_version_length = len("V1.0.5")
 
         logging.info("VDS Dryer: requesting firmware version (M16), attempts=%d", attempts)
 
@@ -635,11 +636,19 @@ class VdsDryer:
                 )
 
                 if version and version.lower() not in ("unknown", "none", "null"):
-                    if not any(ch.isspace() for ch in version):
+                    if len(version) < min_version_length:
+                        logging.warning(
+                            "VDS Dryer: firmware version is too short (attempt %d/%d): %r",
+                            attempt + 1,
+                            attempts,
+                            version
+                        )
+                    elif not any(ch.isspace() for ch in version):
                         self.firmware_version = version
                         logging.info("VDS Dryer: firmware version detected: %s", version)
                         return version
-                    fallback_version = version
+                    else:
+                        fallback_version = version
             else:
                 logging.info(
                     "VDS Dryer: M16 no response (attempt %d/%d)",
@@ -1141,7 +1150,7 @@ class VdsDryer:
             messages = []
             for chamber_label, chamber in self._selected_chambers(proto_ch, snapshot):
                 state = self._("ON") if chamber['humidity_mode'] else self._("OFF")
-                msg = self._("VDS: humidity control=%s [Chamber: %s]", state, chamber_label)
+                msg = self._("VDS: Chamber %s: humidity control is %s", chamber_label, state)
                 if en == 0:
                     msg += " " + self._("(chamber stopped)")
                 messages.append(msg)
@@ -1238,6 +1247,10 @@ class VdsDryer:
                     label, ch['temperature'], ch['humidity'],
                     self._format_chamber_state(ch)
                 ))
+                humidity_mode = self._("ON") if ch['humidity_mode'] else self._("OFF")
+                if not snap['data_valid']:
+                    humidity_mode = self._("unknown")
+                lines.append(self._("VDS: Chamber %s: humidity control is %s", label, humidity_mode))
 
             self._respond_async(gcmd, "\n".join(lines))
 
