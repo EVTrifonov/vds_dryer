@@ -13,7 +13,7 @@ CHAMBER: 0/AB=Both, 1/A=Chamber A, 2/B=Chamber B;CHAMBER: 0/AB=Обе, 1/A=Ка�
 Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880);Изменить встроенный пресет (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)
 fan;вентилятор
 Fan control (ENABLE: 0/1);Управление вентиляторами (ENABLE: 0/1)
-Humidity auto-mode (%s | ENABLE: 0/1). ENABLE=0 also stops the chamber;Авторежим по влажности (%s | ENABLE: 0/1). ENABLE=0 также останавливает камеру
+Humidity auto-mode (%s | ENABLE: 0/1, omit ENABLE to show current mode). ENABLE=0 also stops the chamber;Авторежим по влажности (%s | ENABLE: 0/1, без ENABLE показывает текущий режим). ENABLE=0 также останавливает камеру
 humidity drying (%s left);сушка по влажности (осталось %s)
 humidity sensor;датчик влажности
 mode %d (%s left);режим %d (осталось %s)
@@ -65,7 +65,7 @@ VDS: failed to switch mode (reply: %s);VDS: ошибка переключени�
 VDS: failed to write configuration (M21);VDS: не удалось записать конфигурацию (M21)
 VDS: fan control error (reply: %s);VDS: ошибка управления вентиляторами (ответ: %s)
 VDS: fans=%d;VDS: вентиляторы=%d
-VDS: humidity control=%d [Chamber: %s];VDS: контроль влажности=%d [Камера: %s]
+VDS: humidity control=%s [Chamber: %s];VDS: контроль влажности=%s [Камера: %s]
 VDS: internal error: %s;VDS: внутренняя ошибка: %s
 VDS: invalid chamber '%s'. Allowed: 0, AB, A+B, 1/A, 2/B;VDS: некорректная камера '%s'. Допустимо: 0, AB, A+B, 1/A, 2/B
 VDS: M17 is blocked. Firmware can only be updated via the printer.;VDS: M17 заблокирован. Прошивка обновляется только через принтер.

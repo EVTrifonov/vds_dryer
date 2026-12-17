@@ -161,16 +161,12 @@ class VdsDryer:
              COLOR_PAUSE),
 
             ('VDS_HUMIDITY_MODE',
-             self._("Humidity auto-mode (%s | ENABLE: 0/1). ENABLE=0 also stops the chamber", ch_hint),
-             "{% set ch = params.CHAMBER|default('0') %}\n"
-             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={params.ENABLE}{% endif %}"),
+             self._("Humidity auto-mode (%s | ENABLE: 0/1, omit ENABLE to show current mode). ENABLE=0 also stops the chamber", ch_hint),
+             "{cmd} {rawparams}"),
 
             ('VDS_CONFIG',
              self._("Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)"),
-             "{cmd}{% if params.THRESHOLD is defined %} THRESHOLD={params.THRESHOLD}{% endif %}"
-             "{% if params.TARGET is defined %} TARGET={params.TARGET}{% endif %}"
-             "{% if params.SOUND is defined %} SOUND={params.SOUND}{% endif %}"
-             "{% if params.NOTIFY is defined %} NOTIFY={params.NOTIFY}{% endif %}"),
+             "{cmd} {rawparams}"),
 
             ('VDS_SET_PRESET',
              self._("Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)"),
@@ -1135,7 +1131,8 @@ class VdsDryer:
             snapshot = self._snapshot()
             messages = []
             for chamber_label, chamber in self._selected_chambers(proto_ch, snapshot):
-                msg = self._("VDS: humidity control=%d [Chamber: %s]", chamber['humidity_mode'], chamber_label)
+                state = self._("ON") if chamber['humidity_mode'] else self._("OFF")
+                msg = self._("VDS: humidity control=%s [Chamber: %s]", state, chamber_label)
                 if en == 0:
                     msg += " " + self._("(chamber stopped)")
                 messages.append(msg)
