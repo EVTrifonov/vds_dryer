@@ -70,13 +70,12 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 | `VDS_START_PRESET` | Start by preset (PRESET 1–3, CHAMBER) |
 | `VDS_STOP` | Stop drying (CHAMBER) |
 | `VDS_PAUSE` | Pause drying (CHAMBER) |
-| `VDS_HUMIDITY_MODE` | Toggle auto-dehumidification (CHAMBER, ENABLE) |
-| `VDS_SET_HUMIDITY_LIMITS` | Set thresholds (THRESHOLD, TARGET) |
+| `VDS_HUMIDITY_MODE` | Show or set auto-dehumidification (CHAMBER, optional ENABLE) |
+| `VDS_CONFIG` | Show or set config (THRESHOLD, TARGET, SOUND, NOTIFY) |
 | `VDS_SET_PRESET` | Edit preset (PRESET, TEMP, MINS) |
 | `VDS_STATUS` | Show full status |
 | `VDS_REMAINING` | Show remaining time (CHAMBER) |
 | `VDS_CHECK_PREPRINT` | Pre-print humidity check (CHAMBER) |
-| `VDS_GET_CONFIG` | Read presets and thresholds from EEPROM |
 | `VDS_CLEAR_COUNTERS` | Reset cumulative counters |
 | `VDS_FAN` | Control fans (ENABLE 0/1) |
 | `VDS_RAW` | Send raw command (debug) |

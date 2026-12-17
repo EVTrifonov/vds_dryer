@@ -70,13 +70,12 @@ primary_branch: main
 | `VDS_START_PRESET` | Запуск по пресету (PRESET 1–3, CHAMBER) |
 | `VDS_STOP` | Остановка сушки (CHAMBER) |
 | `VDS_PAUSE` | Пауза сушки (CHAMBER) |
-| `VDS_HUMIDITY_MODE` | Переключение авто-осушения (CHAMBER, ENABLE) |
-| `VDS_SET_HUMIDITY_LIMITS` | Установка порогов (THRESHOLD, TARGET) |
+| `VDS_HUMIDITY_MODE` | Просмотр или настройка авто-осушения (CHAMBER, необязательный ENABLE) |
+| `VDS_CONFIG` | Просмотр или настройка конфигурации (THRESHOLD, TARGET, SOUND, NOTIFY) |
 | `VDS_SET_PRESET` | Редактирование пресета (PRESET, TEMP, MINS) |
 | `VDS_STATUS` | Полный статус |
 | `VDS_REMAINING` | Оставшееся время (CHAMBER) |
 | `VDS_CHECK_PREPRINT` | Проверка влажности перед печатью (CHAMBER) |
-| `VDS_GET_CONFIG` | Чтение пресетов и порогов из EEPROM |
 | `VDS_CLEAR_COUNTERS` | Сброс счётчиков наработки |
 | `VDS_FAN` | Управление вентиляторами (ENABLE 0/1) |
 | `VDS_RAW` | Отправка сырой команды (отладка) |
