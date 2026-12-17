@@ -5,7 +5,7 @@
 %d min;%d мин
 | Operating time: %s;| Наработка: %s
 Both (A+B);Обе (A+B)
-Chamber %s: %d°C, humidity %d%%, %s;Камера %s: %d°C, влажность %d%%, %s
+Chamber %s: %d°C, humidity %d%% (humidity control %s), %s;Камера %s: %d°C, влажность %d%% (контроль %s), %s
 Chamber %s: %s;Камера %s: %s
 Chamber %s: active fault (%s) — check the dryer!;Камера %s: активна ошибка (%s) — проверьте сушилку!
 Chamber %s: humidity %d%% exceeds threshold %d%% — filament drying recommended.;Камера %s: влажность %d%% превышает порог %d%% — рекомендуется просушить филамент.

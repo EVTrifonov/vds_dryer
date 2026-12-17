@@ -1242,15 +1242,14 @@ class VdsDryer:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
 
             for label, ch in self._selected_chambers(CH_BOTH, snap):
-                lines.append(self._(
-                    "Chamber %s: %d°C, humidity %d%%, %s",
-                    label, ch['temperature'], ch['humidity'],
-                    self._format_chamber_state(ch)
-                ))
                 humidity_mode = self._("ON") if ch['humidity_mode'] else self._("OFF")
                 if not snap['data_valid']:
                     humidity_mode = self._("unknown")
-                lines.append(self._("VDS: Chamber %s: humidity control is %s", label, humidity_mode))
+                lines.append(self._(
+                    "Chamber %s: %d°C, humidity %d%% (humidity control %s), %s",
+                    label, ch['temperature'], ch['humidity'], humidity_mode,
+                    self._format_chamber_state(ch)
+                ))
 
             self._respond_async(gcmd, "\n".join(lines))
 
