@@ -925,7 +925,7 @@ class VdsDryer:
             self.status['data_valid'] = False
 
         if disconnected:
-            self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
+            self._notify(self._("VDS Dryer: dryer is disconnected or not responding."), is_error=True)
 
         self._clear_virtual_sensors()
 
@@ -1257,11 +1257,13 @@ class VdsDryer:
             if en is not None:
                 ok, reply = self._exec_uart_cmd("M13 C%d L%d" % (proto_ch, en), refresh=False)
                 if not ok:
+                    if self._respond_no_connection_if_disconnected(gcmd):
+                        return
                     self._respond_async(gcmd, self._("VDS: failed to switch mode (reply: %s)", reply), is_error=True)
                     return
 
             if not self._poll_worker(wait_for_lock=True):
-                self._respond_async(gcmd, self._("VDS: failed to read current humidity mode (M14)"), is_error=True)
+                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
                 return
 
             snapshot = self._snapshot()
@@ -1292,11 +1294,21 @@ class VdsDryer:
         )
 
     def _respond_config_read_error(self, gcmd):
+        if self._respond_no_connection_if_disconnected(gcmd):
+            return
+
         self._respond_async(
             gcmd,
             self._("VDS: failed to read configuration (M22)"),
             is_error=True
         )
+
+    def _respond_no_connection_if_disconnected(self, gcmd):
+        if self._poll_worker(wait_for_lock=True):
+            return False
+
+        self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+        return True
 
     def cmd_VDS_CONFIG(self, gcmd):
         threshold = gcmd.get_int('THRESHOLD', None, minval=HUM_MIN, maxval=HUM_MAX)
@@ -1305,6 +1317,10 @@ class VdsDryer:
         notify = gcmd.get_int('NOTIFY', None, minval=0, maxval=1)
 
         def work():
+            if not self._poll_worker(wait_for_lock=True):
+                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                return
+
             changes = {
                 field: value
                 for field, value in (
@@ -1325,9 +1341,13 @@ class VdsDryer:
                 self._respond_config_read_error(gcmd)
                 return
             if error == 'write':
+                if self._respond_no_connection_if_disconnected(gcmd):
+                    return
                 self._respond_async(gcmd, self._("VDS: failed to write configuration (M21)"), is_error=True)
                 return
             if error == 'verify':
+                if self._respond_no_connection_if_disconnected(gcmd):
+                    return
                 self._respond_async(gcmd, self._(
                     "VDS: M21 accepted the configuration, but M22 verification failed.\n%s",
                     self._format_config(config)
@@ -1428,16 +1448,23 @@ class VdsDryer:
         proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
 
         def work():
-            self._poll_worker()
+            poll_ok = self._poll_worker(wait_for_lock=True)
             snapshot = self._snapshot()
 
-            if not snapshot['data_valid']:
+            if not poll_ok or not snapshot['data_valid']:
                 self._respond_async(gcmd, self._("VDS: dryer not responding, humidity check skipped."))
                 return
 
             cfg = self._read_m22_config()
             if cfg is None:
-                self._respond_config_read_error(gcmd)
+                if not self._poll_worker(wait_for_lock=True):
+                    self._respond_async(gcmd, self._("VDS: dryer not responding, humidity check skipped."))
+                else:
+                    self._respond_async(
+                        gcmd,
+                        self._("VDS: failed to read configuration (M22)"),
+                        is_error=True
+                    )
                 return
             threshold = cfg['dehumidification_threshold']
 

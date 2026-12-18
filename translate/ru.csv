@@ -52,7 +52,7 @@ VDS Chamber %s: T=%d°C, humidity=%d%%, %s left;VDS Камера %s: T=%d°C, в
 VDS Config:\nStart dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация:\nСтарт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
 VDS Dryer: connected (%s).;VDS Dryer: подключена (%s).
 VDS Dryer: connection restored (%s).;VDS Dryer: связь с сушилкой восстановлена (%s).
-VDS Dryer: dryer disconnected (no UART response).;VDS Dryer: сушилка отключена (нет ответа по UART).
+VDS Dryer: dryer is disconnected or not responding.;VDS Dryer: сушилка отключена или не отвечает.
 VDS Dryer: dryer not connected.;VDS Dryer: сушилка не подключена.
 VDS Pre-print check: no faults, humidity is normal.;VDS Проверка перед печатью: ошибок нет, влажность в норме.
 VDS Pre-print recommendation:;VDS Рекомендация перед печатью:
@@ -63,7 +63,6 @@ VDS: factory reset error (reply: %s);VDS: ошибка сброса настро
 VDS: factory reset requires CONFIRM=YES;VDS: сброс к заводским настройкам требует CONFIRM=YES
 VDS: failed to clear counters (reply: %s);VDS: ошибка сброса счётчиков (ответ: %s)
 VDS: failed to read configuration (M22);VDS: не удалось прочитать конфигурацию (M22)
-VDS: failed to read current humidity mode (M14);VDS: не удалось прочитать текущий режим контроля влажности (M14)
 VDS: failed to read presets (M22);VDS: не удалось прочитать пресеты (M22)
 VDS: failed to save preset %d (M21);VDS: не удалось сохранить пресет %d (M21)
 VDS: failed to start drying (reply: %s);VDS: ошибка запуска сушки (ответ: %s)
