@@ -97,7 +97,7 @@ class VdsDryer:
         self._register_runtime_macros(config)
 
         if self.enable_moonraker_sensors:
-            self._register_chamber_sensors(config)
+            self._register_moonraker_sensors(config)
 
         self._fluidd_synced = False
 
@@ -346,12 +346,12 @@ class VdsDryer:
             self.printer.add_object(obj_name, macro)
 
     #
-    def _register_chamber_sensors(self, config):
+    def _register_moonraker_sensors(self, config):
         heaters = self.printer.load_object(config, 'heaters')
         fileconfig = config.fileconfig
 
         for key, display_name in (('a', 'VDS_Chamber_A'), ('b', 'VDS_Chamber_B')):
-            sensor = VdsVirtualTemperatureSensor(display_name)
+            sensor = VdsVirtualSensor(display_name)
             self.temperature_sensors[key] = sensor
             heaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
 
@@ -924,19 +924,19 @@ class VdsDryer:
             self._last_conn_state = False
             self.status['data_valid'] = False
 
-        self._clear_virtual_temperature_sensors()
-
         if disconnected:
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
 
-    def _clear_virtual_temperature_sensors(self):
+        self._clear_virtual_sensors()
+
+    def _clear_virtual_sensors(self):
         if not self.temperature_sensors:
             return
 
         eventtime = self.reactor.monotonic()
         with self._sensor_lock:
             for sensor in self.temperature_sensors.values():
-                sensor.update_temperature(0.0, eventtime)
+                sensor.update_values(0.0, eventtime, 0.0, available=False)
 
     @staticmethod
     def _map_status_fields(vals):
@@ -988,7 +988,7 @@ class VdsDryer:
                 for key, chamber in chambers.items():
                     sensor = self.temperature_sensors.get(key)
                     if sensor is not None:
-                        sensor.update_temperature(chamber['temperature'], eventtime)
+                        sensor.update_values(chamber['temperature'], eventtime, chamber['humidity'])
 
         self._check_events_and_notify(eventtime, chambers)
         return True
@@ -1144,7 +1144,7 @@ class VdsDryer:
             self._last_conn_state = False
             self.status['data_valid'] = False
 
-        self._clear_virtual_temperature_sensors()
+        self._clear_virtual_sensors()
 
     def _get_temperature_arguments(self, gcmd):
         temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
@@ -1546,15 +1546,16 @@ class VdsTranslator:
                 return text
 
 
-class VdsVirtualTemperatureSensor:
-    """Expose a VDS chamber temperature as a Klipper temperature_sensor."""
-
+class VdsVirtualSensor:
     def __init__(self, name):
         self.name = name
         self.temp = 0.0
+        self.humidity = 0.0
+        self.available = False
         self.min_temp = SENSOR_MIN_TEMP
         self.max_temp = SENSOR_MAX_TEMP
         self._callback = None
+        self._status_patched = set()
 
     def setup_minmax(self, min_temp, max_temp):
         self.min_temp = min_temp
@@ -1562,6 +1563,28 @@ class VdsVirtualTemperatureSensor:
 
     def setup_callback(self, callback):
         self._callback = callback
+        self._patch_owner_status(callback)
+
+    def _patch_owner_status(self, callback):
+        owner = getattr(callback, '__self__', None)
+        if owner is None or not hasattr(owner, 'get_status'):
+            return
+        if id(owner) in self._status_patched:
+            return
+
+        original_get_status = owner.get_status
+
+        def get_status_with_humidity(eventtime, original=original_get_status, sensor=self):
+            status = original(eventtime)
+            if sensor.available:
+                status['humidity'] = round(sensor.humidity, 1)
+            else:
+                status['temperature'] = None
+                status['humidity'] = None
+            return status
+
+        owner.get_status = get_status_with_humidity
+        self._status_patched.add(id(owner))
 
     def get_report_time_delta(self):
         return 2.0
@@ -1569,8 +1592,10 @@ class VdsVirtualTemperatureSensor:
     def get_temp(self, eventtime):
         return self.temp, 0.0
 
-    def update_temperature(self, temperature, eventtime):
+    def update_values(self, temperature, eventtime, humidity, available=True):
         self.temp = float(temperature)
+        self.humidity = float(humidity)
+        self.available = available
         if self._callback is not None:
             self._callback(eventtime, self.temp)
 
