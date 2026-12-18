@@ -71,6 +71,7 @@ COLOR_DANGER = '#d32f2f'
 class VdsDryer:
     def __init__(self, config):
         self.printer = config.get_printer()
+        self.config = config
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
 
@@ -78,15 +79,11 @@ class VdsDryer:
         self._init_state()
         self._macro_specs = self._build_macro_specs()
         self._register_commands()
-        self._register_runtime_macros(config)
 
         if self.enable_sensors:
             self._register_virtual_sensors(config)
 
         self._fluidd_synced = False
-
-        if self.sync_fluidd_category:
-            self._fluidd_synced = self._sync_fluidd_category(timeout=1.5)
 
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
         self.printer.register_event_handler("klippy:disconnect", self._handle_disconnect)
@@ -257,6 +254,8 @@ class VdsDryer:
 
         self.sensors = {}
         self.runtime_macros = {}
+        self._macros_active = False
+        self._fluidd_sync_lock = threading.Lock()
 
         self._missed_polls = 0
         self._last_conn_state = None
@@ -319,7 +318,8 @@ class VdsDryer:
 
             body = body.replace('{cmd}', '_' + name)
 
-            if self.printer.lookup_object(obj_name, None) is not None:
+            runtime_macro = self.runtime_macros.get(name)
+            if runtime_macro is None and self.printer.lookup_object(obj_name, None) is not None:
                 raise self.printer.config_error("VDS: macro %s already exists." % name)
 
             if not fileconfig.has_section(obj_name):
@@ -332,10 +332,38 @@ class VdsDryer:
             sub_config.get('description', desc)
             sub_config.get('gcode', body)
 
+            if runtime_macro is not None:
+                runtime_macro.register()
+                continue
+
             macro = VdsRuntimeGCodeMacro(self.printer, config, name, desc, body)
 
             self.runtime_macros[name] = macro
             self.printer.add_object(obj_name, macro)
+
+    def _set_macros_available(self, available, sync_fluidd=True):
+        if not available or self._macros_active:
+            return
+
+        self._register_runtime_macros(self.config)
+        self._macros_active = True
+        if sync_fluidd and self.sync_fluidd_category:
+            threading.Thread(
+                target=self._sync_fluidd_state,
+                daemon=True
+            ).start()
+
+    def _sync_fluidd_state(self):
+        with self._fluidd_sync_lock:
+            for attempt in range(5):
+                if not self._macros_active:
+                    return
+                if self._sync_fluidd_category(timeout=2.0):
+                    self._fluidd_synced = True
+                    return
+                if attempt < 4:
+                    time.sleep(2.0)
+            self._fluidd_synced = False
 
     #
     def _register_virtual_sensors(self, config):
@@ -783,8 +811,10 @@ class VdsDryer:
                 self.tg_notify = False
 
         self._poll_worker()
+        detected = self._snapshot()['data_valid']
+        self._set_macros_available(detected, sync_fluidd=False)
 
-        if self.status['data_valid']:
+        if detected:
             self._fetch_firmware_version(attempts=2)
             self._read_m22_config()
 
@@ -810,7 +840,7 @@ class VdsDryer:
 
         self._notify(msg)
 
-        if self.sync_fluidd_category and not self._fluidd_synced:
+        if detected and self.sync_fluidd_category and not self._fluidd_synced:
             for _ in range(5):
                 if self._sync_fluidd_category(timeout=2.0):
                     self._fluidd_synced = True
@@ -875,6 +905,11 @@ class VdsDryer:
             self._fetch_firmware_version(attempts=5)
             self._notify(self._("VDS Dryer: connection restored (%s).", self.firmware_version))
 
+        if not self._macros_active:
+            self.reactor.register_async_callback(
+                lambda eventtime: self._set_macros_available(True)
+            )
+
         self._last_conn_state = True
 
     def _on_poll_failure(self):
@@ -886,6 +921,15 @@ class VdsDryer:
                 self.status['data_valid'] = False
 
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
+            self._clear_virtual_sensors()
+
+    def _clear_virtual_sensors(self):
+        if not self.enable_sensors or not self.sensors:
+            return
+
+        eventtime = self.reactor.monotonic()
+        for sensor in self.sensors.values():
+            sensor.update_values(0.0, eventtime, 0.0)
 
     @staticmethod
     def _map_fields(vals):
@@ -994,8 +1038,9 @@ class VdsDryer:
 
         if not cat_id:
             cat_id = FLUIDD_CATEGORY_ID
-            categories.append({'id': cat_id, 'name': FLUIDD_CATEGORY_NAME})
-            changed = True
+            if macro_specs:
+                categories.append({'id': cat_id, 'name': FLUIDD_CATEGORY_NAME})
+                changed = True
 
         retired_names = {
             'vds_get_config', 'vds_set_config', 'vds_set_humidity_limits',
@@ -1087,6 +1132,8 @@ class VdsDryer:
 
         with self._state_lock:
             self.status['data_valid'] = False
+
+        self._clear_virtual_sensors()
 
     def _get_temperature_arguments(self, gcmd):
         temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
@@ -1463,7 +1510,7 @@ class VdsVirtualSensor:
     def __init__(self, name):
         self.name = name
         self.temp = 0.0
-        self.humidity = None
+        self.humidity = 0.0
         self.min_temp = SENSOR_MIN_TEMP
         self.max_temp = SENSOR_MAX_TEMP
         self._callback = None
@@ -1530,7 +1577,10 @@ class VdsRuntimeGCodeMacro:
         sub_config = config.getsection('gcode_macro ' + name)
         self.template = gcode_macro.load_template(sub_config, 'gcode', script)
 
-        self.gcode.register_command(self.alias, self.cmd, desc=description)
+        self.register()
+
+    def register(self):
+        self.gcode.register_command(self.alias, self.cmd, desc=self.description)
 
     def get_status(self, eventtime=None):
         return dict(self.variables)
