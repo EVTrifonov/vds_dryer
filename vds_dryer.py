@@ -17,9 +17,6 @@ TEMP_MIN, TEMP_MAX = 45, 85
 TIME_MIN, TIME_MAX = 60, 2880
 HUM_MIN, HUM_MAX = 5, 95
 PRESET_MIN, PRESET_MAX = 1, 3
-SENSOR_MIN_TEMP, SENSOR_MAX_TEMP = -50.0, 200.0
-# Temporary diagnostic: expose only the Moonraker environmental adapter.
-ENABLE_VDS_VIRTUAL_TEMPERATURE_SENSOR = False
 
 CH_A, CH_B, CH_BOTH = 0, 1, 2
 STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
@@ -98,8 +95,8 @@ class VdsDryer:
         self._register_commands()
         self._register_runtime_macros(config)
 
-        if self.enable_sensors:
-            self._register_virtual_sensors(config)
+        if self.enable_moonraker_sensors:
+            self._register_moonraker_sensors(config)
 
         self._fluidd_synced = False
 
@@ -122,7 +119,10 @@ class VdsDryer:
         self.default_temp = config.getint('default_temp', 55, minval=TEMP_MIN, maxval=TEMP_MAX)
         self.default_time = config.getint('default_time', 240, minval=TIME_MIN, maxval=TIME_MAX)
 
-        self.enable_sensors = config.getboolean('enable_virtual_sensors', True)
+        self.enable_moonraker_sensors = config.getboolean(
+            'enable_moonraker_sensors',
+            config.getboolean('enable_virtual_sensors', True)
+        )
 
         self.tg_notify = config.getboolean('telegram_notify', True)
         self.tg_macro = config.get('telegram_macro', 'TGNOTIFY')
@@ -252,7 +252,6 @@ class VdsDryer:
         self.lock = threading.Lock()
         self._config_lock = threading.Lock()
         self._state_lock = threading.Lock()
-        self._sensor_lock = threading.Lock()
         self._poll_lock = threading.Lock()
         self._worker_sem = threading.BoundedSemaphore(4)
 
@@ -265,7 +264,6 @@ class VdsDryer:
             'chamber_b': self._empty_chamber(),
         }
 
-        self.sensors = {}
         self.runtime_macros = {}
 
         self._missed_polls = 0
@@ -345,30 +343,10 @@ class VdsDryer:
             self.printer.add_object(obj_name, macro)
 
     #
-    def _register_virtual_sensors(self, config):
-        pheaters = self.printer.load_object(config, 'heaters')
+    def _register_moonraker_sensors(self, config):
         fileconfig = config.fileconfig
 
         for key, display_name in (('a', 'VDS_Chamber_A'), ('b', 'VDS_Chamber_B')):
-            if ENABLE_VDS_VIRTUAL_TEMPERATURE_SENSOR:
-                sensor = VdsVirtualSensor(display_name)
-                self.sensors['vds_' + key] = sensor
-
-                pheaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
-
-                section = 'temperature_sensor ' + display_name
-
-                if not fileconfig.has_section(section):
-                    fileconfig.add_section(section)
-                    fileconfig.set(section, 'sensor_type', display_name)
-                    fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
-                    fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
-                    self.printer.load_object(config, section)
-
-            # Moonraker HA creates humidity entities for environmental sensor
-            # object types. This status-only adapter exposes VDS data under a
-            # recognized type, reusing the generic sensor's name so newer HA
-            # integration versions can deduplicate its temperature entity.
             humidity_object = VdsMoonrakerHumidityObject(self, key, display_name)
             moonraker_obj = humidity_object.moonraker_obj
             if fileconfig.has_section(moonraker_obj):
@@ -926,16 +904,6 @@ class VdsDryer:
 
         if disconnected:
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
-            self._clear_virtual_sensors()
-
-    def _clear_virtual_sensors(self):
-        if not self.enable_sensors or not self.sensors:
-            return
-
-        eventtime = self.reactor.monotonic()
-        with self._sensor_lock:
-            for sensor in self.sensors.values():
-                sensor.update_values(0.0, eventtime, 0.0)
 
     @staticmethod
     def _map_status_fields(vals):
@@ -978,19 +946,6 @@ class VdsDryer:
             self.status['chamber_a'] = chambers['a']
             self.status['chamber_b'] = chambers['b']
             self.status['data_valid'] = True
-
-        if self.enable_sensors and self.sensors:
-            with self._sensor_lock:
-                with self._state_lock:
-                    generation_is_current = connection_generation == self._connection_generation
-
-                if generation_is_current:
-                    for key, _label in CHAMBERS:
-                        ch = chambers[key]
-                        sensor = self.sensors.get('vds_' + key)
-
-                        if sensor is not None:
-                            sensor.update_values(ch['temperature'], eventtime, ch['humidity'])
 
         self._check_events_and_notify(eventtime, chambers)
         return True
@@ -1146,8 +1101,6 @@ class VdsDryer:
             self._last_conn_state = False
             self._missed_polls = 0
             self.status['data_valid'] = False
-
-        self._clear_virtual_sensors()
 
     def _get_temperature_arguments(self, gcmd):
         temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
@@ -1559,69 +1512,13 @@ class VdsMoonrakerHumidityObject:
     def get_status(self, eventtime):
         snapshot = self.dryer._snapshot()
         if not snapshot['data_valid']:
-            return {'temperature': 0.0, 'humidity': 0.0}
+            return {'temperature': None, 'humidity': None}
 
         chamber = snapshot[self.chamber_key]
         return {
             'temperature': round(chamber['temperature'], 2),
             'humidity': round(chamber['humidity'], 1),
         }
-
-
-# Virtual sensor
-class VdsVirtualSensor:
-    def __init__(self, name):
-        self.name = name
-        self.temp = 0.0
-        self.humidity = 0.0
-        self.min_temp = SENSOR_MIN_TEMP
-        self.max_temp = SENSOR_MAX_TEMP
-        self._callback = None
-        self._status_patched = set()
-
-    def setup_minmax(self, min_temp, max_temp):
-        self.min_temp = min_temp
-        self.max_temp = max_temp
-
-    def setup_callback(self, cb):
-        self._callback = cb
-        self._patch_owner_status(cb)
-
-    def _patch_owner_status(self, cb):
-        """Add humidity to get_status."""
-        owner = getattr(cb, '__self__', None)
-
-        if owner is None or not hasattr(owner, 'get_status'):
-            return
-
-        if id(owner) in self._status_patched:
-            return
-
-        orig_get_status = owner.get_status
-
-        def get_status_with_humidity(eventtime, orig=orig_get_status, s=self):
-            res = orig(eventtime)
-            if s.humidity is not None:
-                res['humidity'] = round(s.humidity, 1)
-            return res
-
-        owner.get_status = get_status_with_humidity
-        self._status_patched.add(id(owner))
-
-    def get_report_time_delta(self):
-        return 2.0
-
-    def get_temp(self, eventtime):
-        return self.temp, 0.0
-
-    def update_values(self, temp_value, eventtime, humidity_value=None):
-        self.temp = float(temp_value)
-
-        if humidity_value is not None:
-            self.humidity = float(humidity_value)
-
-        if self._callback is not None:
-            self._callback(eventtime, self.temp)
 
 
 # Runtime macro (equivalent to [gcode_macro ...] without writing to disk)
