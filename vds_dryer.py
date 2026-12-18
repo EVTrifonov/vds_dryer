@@ -18,6 +18,8 @@ TIME_MIN, TIME_MAX = 60, 2880
 HUM_MIN, HUM_MAX = 5, 95
 PRESET_MIN, PRESET_MAX = 1, 3
 SENSOR_MIN_TEMP, SENSOR_MAX_TEMP = -50.0, 200.0
+# Temporary diagnostic: expose only the Moonraker environmental adapter.
+ENABLE_VDS_VIRTUAL_TEMPERATURE_SENSOR = False
 
 CH_A, CH_B, CH_BOTH = 0, 1, 2
 STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
@@ -348,25 +350,27 @@ class VdsDryer:
         fileconfig = config.fileconfig
 
         for key, display_name in (('a', 'VDS_Chamber_A'), ('b', 'VDS_Chamber_B')):
-            sensor = VdsVirtualSensor(display_name)
-            self.sensors['vds_' + key] = sensor
+            if ENABLE_VDS_VIRTUAL_TEMPERATURE_SENSOR:
+                sensor = VdsVirtualSensor(display_name)
+                self.sensors['vds_' + key] = sensor
 
-            pheaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
+                pheaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
 
-            section = 'temperature_sensor ' + display_name
+                section = 'temperature_sensor ' + display_name
 
-            if not fileconfig.has_section(section):
-                fileconfig.add_section(section)
-                fileconfig.set(section, 'sensor_type', display_name)
-                fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
-                fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
-                self.printer.load_object(config, section)
+                if not fileconfig.has_section(section):
+                    fileconfig.add_section(section)
+                    fileconfig.set(section, 'sensor_type', display_name)
+                    fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
+                    fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
+                    self.printer.load_object(config, section)
 
             # Moonraker HA creates humidity entities for environmental sensor
             # object types. This status-only adapter exposes VDS data under a
             # recognized type, reusing the generic sensor's name so newer HA
             # integration versions can deduplicate its temperature entity.
-            moonraker_obj = 'bme280 ' + display_name
+            humidity_object = VdsMoonrakerHumidityObject(self, key, display_name)
+            moonraker_obj = humidity_object.moonraker_obj
             if fileconfig.has_section(moonraker_obj):
                 logging.warning(
                     "VDS Dryer: cannot register Moonraker humidity adapter '%s'; "
@@ -380,7 +384,7 @@ class VdsDryer:
                     moonraker_obj
                 )
             else:
-                self.printer.add_object(moonraker_obj, VdsMoonrakerHumidityObject(sensor))
+                self.printer.add_object(moonraker_obj, humidity_object)
 
     #
     def _run_async(self, fn, on_error=None, notify_if_busy=True):
@@ -1545,13 +1549,22 @@ class VdsTranslator:
 class VdsMoonrakerHumidityObject:
     """Expose VDS temperature and humidity in Moonraker's environmental format."""
 
-    def __init__(self, sensor):
-        self.sensor = sensor
+    OBJECT_TYPE = 'bme280'
+
+    def __init__(self, dryer, chamber_key, sensor_name):
+        self.dryer = dryer
+        self.chamber_key = 'chamber_' + chamber_key
+        self.moonraker_obj = '%s %s' % (self.OBJECT_TYPE, sensor_name)
 
     def get_status(self, eventtime):
+        snapshot = self.dryer._snapshot()
+        if not snapshot['data_valid']:
+            return {'temperature': 0.0, 'humidity': 0.0}
+
+        chamber = snapshot[self.chamber_key]
         return {
-            'temperature': round(self.sensor.temp, 2),
-            'humidity': round(self.sensor.humidity, 1),
+            'temperature': round(chamber['temperature'], 2),
+            'humidity': round(chamber['humidity'], 1),
         }
 
 
