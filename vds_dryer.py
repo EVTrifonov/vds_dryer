@@ -1260,7 +1260,8 @@ class VdsDryer:
 
     def _format_config(self, config):
         return self._(
-            "VDS Config: start dehumidification: %d%%, target: %d%%\n"
+            "VDS Config:\n"
+            "Start dehumidification: %d%%, target: %d%%\n"
             "Finish sound: %s | Notify sound: %s\n"
             "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
             config['dehumidification_threshold'],
@@ -1270,6 +1271,13 @@ class VdsDryer:
             config['preset_1_temperature'], self._hms(config['preset_1_minutes']),
             config['preset_2_temperature'], self._hms(config['preset_2_minutes']),
             config['preset_3_temperature'], self._hms(config['preset_3_minutes'])
+        )
+
+    def _respond_config_read_error(self, gcmd):
+        self._respond_async(
+            gcmd,
+            self._("VDS: failed to read configuration (M22)"),
+            is_error=True
         )
 
     def cmd_VDS_CONFIG(self, gcmd):
@@ -1296,7 +1304,7 @@ class VdsDryer:
                 config, error = self._update_m22_config(changes)
 
             if error == 'read':
-                self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
+                self._respond_config_read_error(gcmd)
                 return
             if error == 'write':
                 self._respond_async(gcmd, self._("VDS: failed to write configuration (M21)"), is_error=True)
@@ -1323,7 +1331,7 @@ class VdsDryer:
             })
 
             if error == 'read':
-                self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
+                self._respond_config_read_error(gcmd)
                 return
             if error == 'write':
                 self._respond_async(gcmd, self._("VDS: failed to save preset %d (M21)", preset_num), is_error=True)
@@ -1408,7 +1416,7 @@ class VdsDryer:
 
             cfg = self._read_m22_config()
             if cfg is None:
-                self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
+                self._respond_config_read_error(gcmd)
                 return
             threshold = cfg['dehumidification_threshold']
 

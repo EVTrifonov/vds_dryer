@@ -49,7 +49,7 @@ VDS Chamber %s: failed to start preset %d (reply: %s);VDS Камера %s: ош�
 VDS Chamber %s: humidity control is %s;VDS Камера %s: контроль влажности %s
 VDS Chamber %s: started preset %d [T=%s, %s];VDS Камера %s: запущена сушка по пресету %d [T=%s, %s]
 VDS Chamber %s: T=%d°C, humidity=%d%%, %s left;VDS Камера %s: T=%d°C, влажность=%d%%, осталось %s
-VDS Config: start dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация: старт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
+VDS Config:\nStart dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация:\nСтарт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
 VDS Dryer: connected (%s).;VDS Dryer: подключена (%s).
 VDS Dryer: connection restored (%s).;VDS Dryer: связь с сушилкой восстановлена (%s).
 VDS Dryer: dryer disconnected (no UART response).;VDS Dryer: сушилка отключена (нет ответа по UART).
