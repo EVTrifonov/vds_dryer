@@ -53,8 +53,6 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 | `timeout` | `2.0` | UART timeout (seconds) |
 | `default_temp` | `55` | Default drying temperature (°C, 45–85) |
 | `default_time` | `240` | Default drying time (minutes, 60–2880) |
-| `dehumidification_threshold` | `50` | Auto-dehumidification start threshold (%) |
-| `target_humidity` | `30` | Auto-dehumidification target (%) |
 | `enable_virtual_sensors` | `True` | Register temperature/humidity sensors |
 | `telegram_notify` | `True` | Send Telegram notifications |
 | `telegram_macro` | `TGNOTIFY` | Notification macro name |

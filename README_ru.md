@@ -53,8 +53,6 @@ primary_branch: main
 | `timeout` | `2.0` | Таймаут UART (секунды) |
 | `default_temp` | `55` | Температура сушки по умолчанию (°C, 45–85) |
 | `default_time` | `240` | Время сушки по умолчанию (минуты, 60–2880) |
-| `dehumidification_threshold` | `50` | Порог старта авто-осушения (%) |
-| `target_humidity` | `30` | Целевая влажность авто-осушения (%) |
 | `enable_virtual_sensors` | `True` | Регистрировать датчики температуры/влажности |
 | `telegram_notify` | `True` | Отправлять уведомления в Telegram |
 | `telegram_macro` | `TGNOTIFY` | Имя макроса уведомлений |

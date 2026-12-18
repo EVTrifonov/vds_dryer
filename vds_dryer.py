@@ -17,22 +17,16 @@ TEMP_MIN, TEMP_MAX = 45, 85
 TIME_MIN, TIME_MAX = 60, 2880
 HUM_MIN, HUM_MAX = 5, 95
 PRESET_MIN, PRESET_MAX = 1, 3
-
-CH_A, CH_B, CH_BOTH = 0, 1, 2
-
-STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
-
 SENSOR_MIN_TEMP, SENSOR_MAX_TEMP = -50.0, 200.0
 
-CFG_LEN = 10          # number of values in M22 / M21 block
-CHAMBER_FIELDS = 11   # number of values in M14 chamber block
-PRESET_OFFSET = 4     # index of the first preset in configuration
+CH_A, CH_B, CH_BOTH = 0, 1, 2
+STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
 
 RESPONSE_RE = re.compile(r"(?<![A-Za-z])(?P<command>M\d+)\s+(?P<status>ok)\.")
 M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*$")
 
-# Order of M14 fields according to specification (fields 1..11).
-FIELD_NAMES = (
+# M14 status field order according to the VDS protocol (fields 1..11).
+M14_STATUS_FIELDS = (
     'internal',          # 1: internal run-state, ignored
     'state',             # 2: 0=off, 1=humidity mode, 2=timer mode
     'humidity',          # 3: relative humidity, %
@@ -45,6 +39,28 @@ FIELD_NAMES = (
     'fault_overtemp',    # 10: overtemperature > 99.99 °C
     'fault_fan',         # 11: fan fault
 )
+M14_STATUS_FIELD_COUNT = len(M14_STATUS_FIELDS)
+
+# M22 response order; the same positions map to M21 parameters A through J.
+M22_CONFIG_FIELDS = (
+    'dehumidification_threshold',  # 1 / A: dehumidification start threshold, %
+    'target_humidity',             # 2 / B: target humidity, %
+    'finish_sound_enabled',        # 3 / C: finish sound enabled
+    'finish_notify_enabled',       # 4 / D: finish notification enabled
+    'preset_1_temperature',        # 5 / E: preset 1 temperature, °C
+    'preset_1_minutes',            # 6 / F: preset 1 duration, minutes
+    'preset_2_temperature',        # 7 / G: preset 2 temperature, °C
+    'preset_2_minutes',            # 8 / H: preset 2 duration, minutes
+    'preset_3_temperature',        # 9 / I: preset 3 temperature, °C
+    'preset_3_minutes',            # 10 / J: preset 3 duration, minutes
+)
+M22_CONFIG_FIELD_COUNT = len(M22_CONFIG_FIELDS)
+
+PRESET_CONFIG_FIELDS = {
+    1: ('preset_1_temperature', 'preset_1_minutes'),
+    2: ('preset_2_temperature', 'preset_2_minutes'),
+    3: ('preset_3_temperature', 'preset_3_minutes'),
+}
 
 FAULT_KEYS = (
     ('fault_humidity',   "humidity sensor"),
@@ -103,12 +119,6 @@ class VdsDryer:
 
         self.default_temp = config.getint('default_temp', 55, minval=TEMP_MIN, maxval=TEMP_MAX)
         self.default_time = config.getint('default_time', 240, minval=TIME_MIN, maxval=TIME_MAX)
-
-        th = config.getfloat('dehumidification_threshold', None, minval=HUM_MIN, maxval=HUM_MAX)
-        tg = config.getfloat('target_humidity', None, minval=HUM_MIN, maxval=HUM_MAX)
-
-        self.cfg_hum_threshold = int(round(th)) if th is not None else None
-        self.cfg_hum_target = int(round(tg)) if tg is not None else None
 
         self.enable_sensors = config.getboolean('enable_virtual_sensors', True)
 
@@ -237,8 +247,10 @@ class VdsDryer:
         )
 
     def _init_state(self):
-        self.lock = threading.RLock()
+        self.lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._sensor_lock = threading.Lock()
         self._poll_lock = threading.Lock()
         self._worker_sem = threading.BoundedSemaphore(4)
 
@@ -247,10 +259,6 @@ class VdsDryer:
 
         self.status = {
             'data_valid': False,
-            'dehumidification_threshold': 50,
-            'target_humidity': 30,
-            'finish_sound_enabled': 1, # Flag C
-            'finish_notify_enabled': 1, # Flag D
             'chamber_a': self._empty_chamber(),
             'chamber_b': self._empty_chamber(),
         }
@@ -260,6 +268,7 @@ class VdsDryer:
 
         self._missed_polls = 0
         self._last_conn_state = None
+        self._connection_generation = 0
         self._open_error_logged = False
 
         self._last_progress_notify = {'a': 0.0, 'b': 0.0}
@@ -286,10 +295,6 @@ class VdsDryer:
         with self._state_lock:
             return {
                 'data_valid': self.status['data_valid'],
-                'dehumidification_threshold': self.status['dehumidification_threshold'],
-                'target_humidity': self.status['target_humidity'],
-                'finish_sound_enabled': self.status['finish_sound_enabled'],
-                'finish_notify_enabled': self.status['finish_notify_enabled'],
                 'chamber_a': dict(self.status['chamber_a']),
                 'chamber_b': dict(self.status['chamber_b']),
             }
@@ -361,7 +366,7 @@ class VdsDryer:
             self.printer.load_object(config, section)
 
     #
-    def _run_async(self, fn, on_error=None):
+    def _run_async(self, fn, on_error=None, notify_if_busy=True):
         def wrapper():
             try:
                 logging.debug("VDS Dryer: async operation started: %s", getattr(fn, '__name__', 'anonymous'))
@@ -387,7 +392,7 @@ class VdsDryer:
             text = self._("VDS: too many concurrent operations, try again later.")
             if on_error is not None:
                 on_error(text)
-            else:
+            elif notify_if_busy:
                 self._notify_async(text, is_error=True)
             return
 
@@ -512,12 +517,6 @@ class VdsDryer:
         mask = sum(ch[field] << i for i, (field, _label) in enumerate(FAULT_KEYS))
         return faults, mask
 
-    @staticmethod
-    def _preset_index(preset_num):
-        if preset_num < PRESET_MIN or preset_num > PRESET_MAX:
-            raise ValueError("preset number out of range")
-        return PRESET_OFFSET + (preset_num - PRESET_MIN) * 2
-
     def _format_chamber_state(self, ch, include_cumulative=False):
         state = ch['state']
         remaining = self._hms(ch['remaining_min'])
@@ -631,12 +630,12 @@ class VdsDryer:
             return self.firmware_version
 
         fallback_version = None
-        min_version_length = len("V1.0.5")
+        min_version_length = len("Vx.x.x")
 
         logging.info("VDS Dryer: requesting firmware version (M16), attempts=%d", attempts)
 
         for attempt in range(attempts):
-            reply = self._send_command("M16")
+            reply = self._send_command("M16", attempts=1)
 
             blocks = self._response_blocks(reply or "", "M16")
             if blocks:
@@ -701,19 +700,22 @@ class VdsDryer:
         return blocks
 
     def _read_m22_config(self):
+        with self._config_lock:
+            return self._read_m22_config_locked()
+
+    def _read_m22_config_locked(self):
         attempts = 5
         for attempt in range(attempts):
             reply = self._send_command("M22", attempts=1)
 
             nums = None
             for block in reversed(self._response_blocks(reply or "", "M22")):
-                nums = self._ints(block, CFG_LEN)
+                nums = self._ints(block, M22_CONFIG_FIELD_COUNT)
                 if nums is not None:
                     break
 
             if nums is not None:
-                self._cache_m22_config(nums)
-                return nums
+                return dict(zip(M22_CONFIG_FIELDS, nums))
 
             logging.warning(
                 "VDS Dryer: no complete M22 config block (attempt %d/%d): %r",
@@ -726,43 +728,45 @@ class VdsDryer:
 
         return None
 
-    def _cache_m22_config(self, config):
-        with self._state_lock:
-            self.status['dehumidification_threshold'] = config[0]
-            self.status['target_humidity'] = config[1]
-            self.status['finish_sound_enabled'] = config[2]
-            self.status['finish_notify_enabled'] = config[3]
-
-    def _send_m21_config(self, cfg_list):
-        c = [int(round(x)) for x in cfg_list]
-
-        if len(c) != CFG_LEN:
-            logging.error("VDS Dryer: M21 requires %d values, got %d", CFG_LEN, len(c))
+    def _send_m21_config(self, config):
+        missing_fields = [name for name in M22_CONFIG_FIELDS if name not in config]
+        if missing_fields or len(config) != M22_CONFIG_FIELD_COUNT:
+            logging.error(
+                "VDS Dryer: invalid M21 config: expected %d fields, got %d (missing: %s)",
+                M22_CONFIG_FIELD_COUNT,
+                len(config),
+                ", ".join(missing_fields) or "none"
+            )
             return False
 
-        cmd = "M21 A%d B%d C%d D%d E%d F%d G%d H%d I%d J%d" % tuple(c)
+        params = " ".join(
+            "%s%d" % (chr(ord('A') + index), int(round(config[field])))
+            for index, field in enumerate(M22_CONFIG_FIELDS)
+        )
+        cmd = "M21 " + params
         reply = self._send_command(cmd)
         return bool(self._response_blocks(reply or "", "M21"))
 
-    def _write_humidity_limits(self, threshold, target):
-        _config, error = self._update_m22_config({0: threshold, 1: target})
-        return error is None
-
     def _update_m22_config(self, updates):
-        config = self._read_m22_config()
+        with self._config_lock:
+            return self._update_m22_config_locked(updates)
+
+    def _update_m22_config_locked(self, updates):
+        config = self._read_m22_config_locked()
         if config is None:
             return None, 'read'
 
-        for index, value in updates.items():
-            config[index] = int(round(value))
+        for field, value in updates.items():
+            if field not in M22_CONFIG_FIELDS:
+                raise ValueError("unknown VDS config field: %s" % field)
+            config[field] = int(round(value))
 
         if not self._send_m21_config(config):
             return None, 'write'
 
-        refreshed_config = self._read_m22_config()
+        refreshed_config = self._read_m22_config_locked()
         if refreshed_config is None:
-            self._cache_m22_config(config)
-            refreshed_config = config
+            return config, 'verify'
 
         return refreshed_config, None
 
@@ -784,22 +788,9 @@ class VdsDryer:
 
         self._poll_worker()
 
-        if self.status['data_valid']:
+        snapshot = self._snapshot()
+        if snapshot['data_valid']:
             self._fetch_firmware_version(attempts=2)
-            self._read_m22_config()
-
-            if self.cfg_hum_threshold is not None or self.cfg_hum_target is not None:
-                snapshot = self._snapshot()
-
-                th = (self.cfg_hum_threshold
-                        if self.cfg_hum_threshold is not None
-                        else snapshot['dehumidification_threshold'])
-
-                tg = (self.cfg_hum_target
-                        if self.cfg_hum_target is not None
-                        else snapshot['target_humidity'])
-
-                self._write_humidity_limits(th, tg)
 
         snapshot = self._snapshot()
 
@@ -828,7 +819,7 @@ class VdsDryer:
             )
 
     def _poll_event(self, eventtime):
-        self._run_async(lambda: self._poll_worker(eventtime))
+        self._run_async(lambda: self._poll_worker(eventtime), notify_if_busy=False)
         return eventtime + self.poll_interval
 
     def _poll_worker(self, eventtime=None, wait_for_lock=False):
@@ -842,20 +833,32 @@ class VdsDryer:
             return False
 
         try:
+            with self._state_lock:
+                connection_generation = self._connection_generation
+
             for attempt in range(3):
+                with self._state_lock:
+                    if connection_generation != self._connection_generation:
+                        return False
+
                 reply = self._send_command("M14", attempts=1)
 
                 if reply:
-                    if self._parse_m14(reply, eventtime or self.reactor.monotonic()):
-                        self._missed_polls = 0
-                        self._on_poll_success()
-                        return True
+                    if self._parse_m14(
+                            reply,
+                            eventtime or self.reactor.monotonic(),
+                            connection_generation
+                    ):
+                        return self._on_poll_success(connection_generation)
 
                     logging.warning(
                         "VDS Dryer: incomplete M14 response (attempt %d/3): %r",
                         attempt + 1,
                         reply
                     )
+                    with self._state_lock:
+                        if connection_generation != self._connection_generation:
+                            return False
                 else:
                     logging.warning(
                         "VDS Dryer: missing M14 response (attempt %d/3)",
@@ -870,21 +873,37 @@ class VdsDryer:
         finally:
             self._poll_lock.release()
 
-    def _on_poll_success(self):
-        if self._last_conn_state is False:
-            self._fetch_firmware_version(attempts=5)
-            self._notify(self._("VDS Dryer: connection restored (%s).", self.firmware_version))
+    def _on_poll_success(self, connection_generation):
+        with self._state_lock:
+            if connection_generation != self._connection_generation:
+                return False
 
-        self._last_conn_state = True
+            was_disconnected = self._last_conn_state is False
+            self._last_conn_state = True
+            self._missed_polls = 0
+
+        if was_disconnected:
+            self._fetch_firmware_version(attempts=5)
+            with self._state_lock:
+                still_connected = (
+                    connection_generation == self._connection_generation
+                    and self.status['data_valid']
+                )
+            if still_connected:
+                self._notify(self._("VDS Dryer: connection restored (%s).", self.firmware_version))
+
+        return True
 
     def _on_poll_failure(self):
-        self._missed_polls += 1
+        with self._state_lock:
+            self._missed_polls += 1
+            disconnected = self._last_conn_state is True and self._missed_polls >= 3
 
-        if self._last_conn_state is True and self._missed_polls >= 3:
-            self._last_conn_state = False
-            with self._state_lock:
+            if disconnected:
+                self._last_conn_state = False
                 self.status['data_valid'] = False
 
+        if disconnected:
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
             self._clear_virtual_sensors()
 
@@ -893,30 +912,31 @@ class VdsDryer:
             return
 
         eventtime = self.reactor.monotonic()
-        for sensor in self.sensors.values():
-            sensor.update_values(0.0, eventtime, 0.0)
+        with self._sensor_lock:
+            for sensor in self.sensors.values():
+                sensor.update_values(0.0, eventtime, 0.0)
 
     @staticmethod
-    def _map_fields(vals):
-        data = dict(zip(FIELD_NAMES, vals))
+    def _map_status_fields(vals):
+        data = dict(zip(M14_STATUS_FIELDS, vals))
         data.pop('internal')
         return data
 
-    def _parse_m14(self, reply, eventtime):
+    def _parse_m14(self, reply, eventtime, connection_generation):
         chambers = None
         for block in reversed(self._response_blocks(reply, "M14")):
             match = M14_BLOCK_RE.fullmatch(block)
             if match is None:
                 continue
 
-            a_vals = self._ints(match.group(1), CHAMBER_FIELDS)
-            b_vals = self._ints(match.group(2), CHAMBER_FIELDS)
+            a_vals = self._ints(match.group(1), M14_STATUS_FIELD_COUNT)
+            b_vals = self._ints(match.group(2), M14_STATUS_FIELD_COUNT)
             if a_vals is None or b_vals is None:
                 continue
 
             chambers = {
-                'a': self._map_fields(a_vals),
-                'b': self._map_fields(b_vals),
+                'a': self._map_status_fields(a_vals),
+                'b': self._map_status_fields(b_vals),
             }
             break
 
@@ -925,6 +945,10 @@ class VdsDryer:
             return False
 
         with self._state_lock:
+            if connection_generation != self._connection_generation:
+                logging.debug("VDS Dryer: discarded M14 response from previous connection")
+                return False
+
             for key in ('a', 'b'):
                 previous = self.status['chamber_' + key].get('target_temperature')
                 chambers[key]['target_temperature'] = (
@@ -935,12 +959,17 @@ class VdsDryer:
             self.status['data_valid'] = True
 
         if self.enable_sensors and self.sensors:
-            for key, _label in CHAMBERS:
-                ch = chambers[key]
-                sensor = self.sensors.get('vds_' + key)
+            with self._sensor_lock:
+                with self._state_lock:
+                    generation_is_current = connection_generation == self._connection_generation
 
-                if sensor is not None:
-                    sensor.update_values(ch['temperature'], eventtime, ch['humidity'])
+                if generation_is_current:
+                    for key, _label in CHAMBERS:
+                        ch = chambers[key]
+                        sensor = self.sensors.get('vds_' + key)
+
+                        if sensor is not None:
+                            sensor.update_values(ch['temperature'], eventtime, ch['humidity'])
 
         self._check_events_and_notify(eventtime, chambers)
         return True
@@ -1091,10 +1120,10 @@ class VdsDryer:
             return False
 
     def _handle_disconnect(self):
-        self._last_conn_state = False
-        self._missed_polls = 0
-
         with self._state_lock:
+            self._connection_generation += 1
+            self._last_conn_state = False
+            self._missed_polls = 0
             self.status['data_valid'] = False
 
         self._clear_virtual_sensors()
@@ -1161,8 +1190,9 @@ class VdsDryer:
                 self._respond_async(gcmd, self._("VDS: failed to read presets (M22)"), is_error=True)
                 return
 
-            idx = self._preset_index(preset_num)
-            temp, mins = cur_cfg[idx], cur_cfg[idx + 1]
+            temp_field, minutes_field = PRESET_CONFIG_FIELDS[preset_num]
+            temp = cur_cfg[temp_field]
+            mins = cur_cfg[minutes_field]
 
             ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
 
@@ -1174,18 +1204,26 @@ class VdsDryer:
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
-    def _simple_chamber_cmd(self, gcmd, cmd_fmt, success_key):
-        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
-
+    def _simple_uart_cmd(self, gcmd, cmd, success_key, error_key, success_args=(), refresh=True):
         def work():
-            ok, reply = self._exec_uart_cmd(cmd_fmt % proto_ch)
+            ok, reply = self._exec_uart_cmd(cmd, refresh=refresh)
 
             if ok:
-                self._respond_async(gcmd, self._(success_key, label))
+                self._respond_async(gcmd, self._(success_key, *success_args))
             else:
-                self._respond_async(gcmd, self._("VDS: error or timeout (reply: %s)", reply), is_error=True)
+                self._respond_async(gcmd, self._(error_key, reply), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+
+    def _simple_chamber_cmd(self, gcmd, cmd_fmt, success_key):
+        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+        self._simple_uart_cmd(
+            gcmd,
+            cmd_fmt % proto_ch,
+            success_key,
+            "VDS: error or timeout (reply: %s)",
+            success_args=(label,)
+        )
 
     def cmd_VDS_STOP(self, gcmd):
         self._simple_chamber_cmd(gcmd, "M11 C%d", "VDS Chamber %s: drying stopped")
@@ -1221,17 +1259,17 @@ class VdsDryer:
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def _format_config(self, config):
-        start_hum, target_hum, buzzer, notify, p1_t, p1_m, p2_t, p2_m, p3_t, p3_m = config
         return self._(
             "VDS Config: start dehumidification: %d%%, target: %d%%\n"
             "Finish sound: %s | Notify sound: %s\n"
             "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
-            start_hum, target_hum,
-            self._on_off(buzzer),
-            self._on_off(notify),
-            p1_t, self._hms(p1_m),
-            p2_t, self._hms(p2_m),
-            p3_t, self._hms(p3_m)
+            config['dehumidification_threshold'],
+            config['target_humidity'],
+            self._on_off(config['finish_sound_enabled']),
+            self._on_off(config['finish_notify_enabled']),
+            config['preset_1_temperature'], self._hms(config['preset_1_minutes']),
+            config['preset_2_temperature'], self._hms(config['preset_2_minutes']),
+            config['preset_3_temperature'], self._hms(config['preset_3_minutes'])
         )
 
     def cmd_VDS_CONFIG(self, gcmd):
@@ -1242,8 +1280,13 @@ class VdsDryer:
 
         def work():
             changes = {
-                index: value
-                for index, value in ((0, threshold), (1, target), (2, sound), (3, notify))
+                field: value
+                for field, value in (
+                    ('dehumidification_threshold', threshold),
+                    ('target_humidity', target),
+                    ('finish_sound_enabled', sound),
+                    ('finish_notify_enabled', notify),
+                )
                 if value is not None
             }
             if not changes:
@@ -1258,6 +1301,12 @@ class VdsDryer:
             if error == 'write':
                 self._respond_async(gcmd, self._("VDS: failed to write configuration (M21)"), is_error=True)
                 return
+            if error == 'verify':
+                self._respond_async(gcmd, self._(
+                    "VDS: M21 accepted the configuration, but M22 verification failed.\n%s",
+                    self._format_config(config)
+                ), is_error=True)
+                return
             self._respond_async(gcmd, self._format_config(config))
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
@@ -1267,57 +1316,60 @@ class VdsDryer:
         temp, mins = self._get_temperature_arguments(gcmd)
 
         def work():
-            idx = self._preset_index(preset_num)
-            config, error = self._update_m22_config({idx: temp, idx + 1: mins})
+            temp_field, minutes_field = PRESET_CONFIG_FIELDS[preset_num]
+            config, error = self._update_m22_config({
+                temp_field: temp,
+                minutes_field: mins
+            })
 
             if error == 'read':
                 self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
                 return
             if error == 'write':
                 self._respond_async(gcmd, self._("VDS: failed to save preset %d (M21)", preset_num), is_error=True)
+            elif error == 'verify':
+                self._respond_async(gcmd, self._(
+                    "VDS: M21 accepted preset %d, but M22 verification failed",
+                    preset_num
+                ), is_error=True)
             else:
                 self._respond_async(gcmd, self._("VDS: preset %d saved (%d°C, %s)", preset_num, temp, self._hms(mins)))
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def cmd_VDS_CLEAR_COUNTERS(self, gcmd):
-        def work():
-            ok, reply = self._exec_uart_cmd("M15")
-
-            if ok:
-                self._respond_async(gcmd, self._("VDS: operating counters cleared"))
-            else:
-                self._respond_async(gcmd, self._("VDS: failed to clear counters (reply: %s)", reply), is_error=True)
-
-        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+        self._simple_uart_cmd(
+            gcmd,
+            "M15",
+            "VDS: operating counters cleared",
+            "VDS: failed to clear counters (reply: %s)"
+        )
 
     def cmd_VDS_STATUS(self, gcmd):
         def work():
             self._poll_worker()
             self._fetch_firmware_version(attempts=2)
-            self._read_m22_config()
 
             snap = self._snapshot()
             lines = [self._("VDS (%s)", self.firmware_version)]
 
             if not snap['data_valid']:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
+                for label, _ch in self._selected_chambers(CH_BOTH, snap):
+                    lines.append(self._("Chamber %s: %s", label, self._("unknown")))
+            else:
+                for label, ch in self._selected_chambers(CH_BOTH, snap):
+                    humidity_mode = self._on_off(ch['humidity_mode'])
+                    if ch['state'] == STATE_OFF:
+                        temperature = self._("%d°C", ch['temperature'])
+                    else:
+                        temperature = self._format_temperature_range(ch['temperature'], ch['target_temperature'])
 
-            for label, ch in self._selected_chambers(CH_BOTH, snap):
-                humidity_mode = self._on_off(ch['humidity_mode'])
-                if not snap['data_valid']:
-                    humidity_mode = self._("unknown")
-                if ch['state'] == STATE_OFF:
-                    temperature = self._("%d°C", ch['temperature'])
-                else:
-                    temperature = self._format_temperature_range(
-                        ch['temperature'], ch['target_temperature']
-                    )
-                lines.append(self._(
-                    "Chamber %s: %s, humidity %d%% (humidity control %s), %s",
-                    label, temperature, ch['humidity'], humidity_mode,
-                    self._format_chamber_state(ch)
-                ))
+                    lines.append(self._(
+                        "Chamber %s: %s, humidity %d%% (humidity control %s), %s",
+                        label, temperature, ch['humidity'], humidity_mode,
+                        self._format_chamber_state(ch)
+                    ))
 
             self._respond_async(gcmd, "\n".join(lines))
 
@@ -1355,8 +1407,10 @@ class VdsDryer:
                 return
 
             cfg = self._read_m22_config()
-            threshold = (cfg[0] if cfg is not None
-                         else snapshot['dehumidification_threshold'])
+            if cfg is None:
+                self._respond_async(gcmd, self._("VDS: failed to read configuration (M22)"), is_error=True)
+                return
+            threshold = cfg['dehumidification_threshold']
 
             warnings = []
 
@@ -1383,16 +1437,14 @@ class VdsDryer:
         # M18: inverted logic. C0 sets bits, C1 clears.
         enable = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
         proto_val = 0 if enable else 1
-
-        def work():
-            ok, reply = self._exec_uart_cmd("M18 C%d" % proto_val, refresh=False)
-
-            if ok:
-                self._respond_async(gcmd, self._("VDS: fans=%d", enable))
-            else:
-                self._respond_async(gcmd, self._("VDS: fan control error (reply: %s)", reply), is_error=True)
-
-        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+        self._simple_uart_cmd(
+            gcmd,
+            "M18 C%d" % proto_val,
+            "VDS: fans=%d",
+            "VDS: fan control error (reply: %s)",
+            success_args=(enable,),
+            refresh=False
+        )
 
     def cmd_VDS_RAW(self, gcmd):
         cmd = gcmd.get('CMD', 'M14').strip()
@@ -1414,16 +1466,12 @@ class VdsDryer:
             self._respond_async(gcmd, self._("VDS: factory reset requires CONFIRM=YES"), is_error=True)
             return
 
-        def work():
-            ok, reply = self._exec_uart_cmd("M20")
-
-            if ok:
-                self._read_m22_config()
-                self._respond_async(gcmd, self._("VDS: factory defaults restored, drying stopped"))
-            else:
-                self._respond_async(gcmd, self._("VDS: factory reset error (reply: %s)", reply), is_error=True)
-
-        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
+        self._simple_uart_cmd(
+            gcmd,
+            "M20",
+            "VDS: factory defaults restored, drying stopped",
+            "VDS: factory reset error (reply: %s)"
+        )
 
 
 # Translation helper

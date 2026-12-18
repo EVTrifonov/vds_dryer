@@ -26,18 +26,37 @@ def extract_keys(filepath):
     keys = []
     seen = set()
 
+    def add_key(value):
+        value = value.replace('\n', '\\n')
+        if value and value not in seen:
+            seen.add(value)
+            keys.append(value)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if (isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == 'self'
-                    and node.func.attr == '_'
-                    and node.args):
+            is_self_call = (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == 'self'
+            )
+
+            if is_self_call and node.func.attr == '_' and node.args:
                 arg0 = node.args[0]
                 if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
-                    val = arg0.value.replace('\n', '\\n')
-                    if val and val not in seen:
-                        seen.add(val)
-                        keys.append(val)
+                    add_key(arg0.value)
+            elif is_self_call and node.func.attr == '_simple_uart_cmd':
+                # The helper receives translation keys at call sites:
+                # (gcmd, command, success key, error key, ...).
+                for index in (2, 3):
+                    if len(node.args) > index:
+                        value = node.args[index]
+                        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                            add_key(value.value)
+            elif is_self_call and node.func.attr == '_simple_chamber_cmd':
+                # (gcmd, command format, success key).
+                if len(node.args) > 2:
+                    value = node.args[2]
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        add_key(value.value)
     return keys
 
 def update_csv(csv_path, keys):
