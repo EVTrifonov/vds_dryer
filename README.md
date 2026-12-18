@@ -7,6 +7,8 @@ Controls the dual-chamber VDS drying box via UART, exposes chamber sensors data 
 ## Features
 
 - **Dual-chamber control** — independent or simultaneous drying for chambers A and B
+- **Chamber temperature** — available in Fluidd and Home Assistant
+- **Home Assistant humidity** — exposed through Moonraker environmental sensor objects
 - **Auto-dehumidification** — configurable humidity threshold and target
 - **3 presets** — stored in the dryer's EEPROM, editable via macros
 - **Pre-print check** — warns if filament humidity exceeds the threshold before printing
@@ -52,7 +54,7 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 | `timeout` | `2.0` | UART timeout (seconds) |
 | `default_temp` | `55` | Default drying temperature (°C, 45–85) |
 | `default_time` | `240` | Default drying time (minutes, 60–2880) |
-| `enable_moonraker_sensors` | `True` | Register chamber sensors in Moonraker |
+| `enable_moonraker_sensors` | `True` | Register chamber temperature and humidity sensors |
 | `telegram_notify` | `True` | Send Telegram notifications |
 | `telegram_macro` | `TGNOTIFY` | Notification macro name |
 | `telegram_preprint_notify` | `False` | Send pre-print warning to Telegram |
