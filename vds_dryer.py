@@ -264,9 +264,9 @@ class VdsDryer:
             'chamber_b': self._empty_chamber(),
         }
 
+        self.moonraker_sensor_objects = {}
         self.runtime_macros = {}
 
-        self._missed_polls = 0
         self._last_conn_state = None
         self._connection_generation = 0
         self._open_error_logged = False
@@ -363,6 +363,13 @@ class VdsDryer:
                 )
             else:
                 self.printer.add_object(moonraker_obj, humidity_object)
+                self.moonraker_sensor_objects[moonraker_obj] = humidity_object
+
+    def _restore_moonraker_sensors(self):
+        for name, sensor in self.moonraker_sensor_objects.items():
+            if self.printer.lookup_object(name, None) is None:
+                self.printer.add_object(name, sensor)
+                logging.info("VDS Dryer: restored Moonraker sensor object '%s'", name)
 
     #
     def _run_async(self, fn, on_error=None, notify_if_busy=True):
@@ -879,9 +886,11 @@ class VdsDryer:
 
             was_disconnected = self._last_conn_state is False
             self._last_conn_state = True
-            self._missed_polls = 0
 
         if was_disconnected:
+            self.reactor.register_async_callback(
+                lambda eventtime: self._restore_moonraker_sensors()
+            )
             self._fetch_firmware_version(attempts=5)
             with self._state_lock:
                 still_connected = (
@@ -895,12 +904,9 @@ class VdsDryer:
 
     def _on_poll_failure(self):
         with self._state_lock:
-            self._missed_polls += 1
-            disconnected = self._last_conn_state is True and self._missed_polls >= 3
-
-            if disconnected:
-                self._last_conn_state = False
-                self.status['data_valid'] = False
+            disconnected = self._last_conn_state is True
+            self._last_conn_state = False
+            self.status['data_valid'] = False
 
         if disconnected:
             self._notify(self._("VDS Dryer: dryer disconnected (no UART response)."), is_error=True)
@@ -1099,7 +1105,6 @@ class VdsDryer:
         with self._state_lock:
             self._connection_generation += 1
             self._last_conn_state = False
-            self._missed_polls = 0
             self.status['data_valid'] = False
 
     def _get_temperature_arguments(self, gcmd):
@@ -1329,7 +1334,10 @@ class VdsDryer:
 
     def cmd_VDS_STATUS(self, gcmd):
         def work():
-            self._poll_worker()
+            if not self._poll_worker(wait_for_lock=True):
+                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                return
+
             self._fetch_firmware_version(attempts=2)
 
             snap = self._snapshot()
