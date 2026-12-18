@@ -355,15 +355,32 @@ class VdsDryer:
 
             section = 'temperature_sensor ' + display_name
 
-            if fileconfig.has_section(section):
-                continue
+            if not fileconfig.has_section(section):
+                fileconfig.add_section(section)
+                fileconfig.set(section, 'sensor_type', display_name)
+                fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
+                fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
+                self.printer.load_object(config, section)
 
-            fileconfig.add_section(section)
-            fileconfig.set(section, 'sensor_type', display_name)
-            fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
-            fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
-
-            self.printer.load_object(config, section)
+            # Moonraker HA creates humidity entities for environmental sensor
+            # object types. This status-only adapter exposes VDS data under a
+            # recognized type, reusing the generic sensor's name so newer HA
+            # integration versions can deduplicate its temperature entity.
+            moonraker_obj = 'bme280 ' + display_name
+            if fileconfig.has_section(moonraker_obj):
+                logging.warning(
+                    "VDS Dryer: cannot register Moonraker humidity adapter '%s'; "
+                    "a config section with that name already exists",
+                    moonraker_obj
+                )
+            elif self.printer.lookup_object(moonraker_obj, None) is not None:
+                logging.warning(
+                    "VDS Dryer: cannot register Moonraker humidity adapter '%s'; "
+                    "a printer object with that name already exists",
+                    moonraker_obj
+                )
+            else:
+                self.printer.add_object(moonraker_obj, VdsMoonrakerHumidityObject(sensor))
 
     #
     def _run_async(self, fn, on_error=None, notify_if_busy=True):
@@ -1523,6 +1540,19 @@ class VdsTranslator:
                 return text % args
             except Exception:
                 return text
+
+
+class VdsMoonrakerHumidityObject:
+    """Expose VDS temperature and humidity in Moonraker's environmental format."""
+
+    def __init__(self, sensor):
+        self.sensor = sensor
+
+    def get_status(self, eventtime):
+        return {
+            'temperature': round(self.sensor.temp, 2),
+            'humidity': round(self.sensor.humidity, 1),
+        }
 
 
 # Virtual sensor

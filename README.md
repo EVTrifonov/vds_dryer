@@ -8,6 +8,7 @@ Controls the dual-chamber VDS drying box via UART, exposes temperature and humid
 
 - **Dual-chamber control** — independent or simultaneous drying for chambers A and B
 - **Virtual sensors** — temperature and humidity appear in Fluidd's sensor panel and graphs
+- **Home Assistant** — exposes chamber humidity as a separate Moonraker sensor on integrations that support environmental sensors
 - **Auto-dehumidification** — configurable humidity threshold and target
 - **3 presets** — stored in the dryer's EEPROM, editable via macros
 - **Pre-print check** — warns if filament humidity exceeds the threshold before printing
