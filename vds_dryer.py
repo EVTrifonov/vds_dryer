@@ -74,6 +74,7 @@ FLUIDD_CATEGORY_NAME = "VDS Dryer"
 FLUIDD_CATEGORY_ID = "vds-dryer-cat-01"
 
 COLOR_START = '#4caf50'
+COLOR_STATUS = "#00d807"
 COLOR_STOP = '#ff5252'
 COLOR_PAUSE = '#ffa726'
 COLOR_INFO = '#29b6f6'
@@ -171,7 +172,8 @@ class VdsDryer:
             ('VDS_HUMIDITY_MODE',
              self._("Humidity auto-mode (%s | ENABLE: 0/1, omit ENABLE to show current mode). ENABLE=0 also stops the chamber", ch_hint),
              "{% set ch = params.CHAMBER|default('0') %}\n"
-             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={params.ENABLE}{% endif %}"),
+             "{cmd} CHAMBER={ch}{% if params.ENABLE is defined %} ENABLE={params.ENABLE}{% endif %}",
+             COLOR_INFO),
 
             ('VDS_CONFIG',
              self._("Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)"),
@@ -196,7 +198,7 @@ class VdsDryer:
              self._("Show current dryer status (%s)", ch_hint),
              "{% set ch = params.CHAMBER|default('0') %}\n"
              "{cmd} CHAMBER={ch}",
-             COLOR_INFO),
+             COLOR_STATUS),
 
             ('VDS_STATS',
              self._("Show cumulative operating time (%s)", ch_hint),
