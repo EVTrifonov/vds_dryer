@@ -187,10 +187,10 @@ class VdsDryer:
 
             ('VDS_SET_PRESET',
              self._("Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)"),
-             "{% set p = params.PRESET|default(1) %}\n"
+             "{% set p = params.PRESET|default(none) %}\n"
              "{% set t = params.TEMP|default(55) %}\n"
              "{% set m = params.MINS|default(480) %}\n"
-             "{cmd} PRESET={p} TEMP={t} MINS={m}"),
+             "{cmd}{% if p is not none %} PRESET={p}{% endif %} TEMP={t} MINS={m}"),
 
             ('VDS_STATUS',
              self._("Show current dryer status (%s)", ch_hint),
@@ -1326,7 +1326,10 @@ class VdsDryer:
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def cmd_VDS_SET_PRESET(self, gcmd):
-        preset_num = gcmd.get_int('PRESET', PRESET_MIN, minval=PRESET_MIN, maxval=PRESET_MAX)
+        preset_num = gcmd.get_int('PRESET', None, minval=PRESET_MIN, maxval=PRESET_MAX)
+        if preset_num is None:
+            raise gcmd.error(self._("VDS: PRESET is required (1..3)"))
+
         temp, mins = self._get_temperature_arguments(gcmd)
 
         def work():

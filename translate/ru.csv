@@ -80,5 +80,6 @@ VDS: M21 accepted the configuration, but M22 verification failed.\n%s;VDS: M21 �
 VDS: no connection to dryer;VDS: нет связи с сушилкой
 VDS: operating counters cleared;VDS: счетчики наработки сброшены
 VDS: preset %d saved (%d°C, %s);VDS: пресет %d сохранён (%d°C, %s)
+VDS: PRESET is required (1..3);VDS: нужно указать PRESET (1..3)
 VDS: too many concurrent operations, try again later.;VDS: слишком много одновременных операций, повторите позже.
 WARNING: chamber data not received (check M14 response format);ВНИМАНИЕ: данные камер не получены (проверьте формат ответа M14)
