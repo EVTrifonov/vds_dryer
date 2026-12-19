@@ -145,11 +145,7 @@ class VdsDryer:
 
         return (
             ('VDS_START',
-             self._(
-                 "Start drying (%s | optional PRESET: 1..3 overrides TEMP/MINS | "
-                 "optional TEMP: 45..85, MINS: 60..2880, omitted values use config defaults)",
-                 ch_hint
-             ),
+             self._("Start drying (%s | PRESET overrides TEMP/MINS | TEMP/MINS default to config)", ch_hint),
              "{% set ch = params.CHAMBER|default('0') %}\n"
              "{% set p = params.PRESET|default(none) %}\n"
              "{% set temp = params.TEMP|default(none) %}\n"

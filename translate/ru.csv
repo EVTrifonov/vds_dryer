@@ -31,7 +31,7 @@ Send raw command and show response (debug);Отправить сырую ком�
 Show cumulative operating time (%s);Показать наработку (%s)
 Show current dryer status (%s);Показать текущий статус сушилки (%s)
 Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1);Просмотр или настройка конфигурации сушилки (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)
-Start drying (%s | optional PRESET: 1..3 overrides TEMP/MINS | optional TEMP: 45..85, MINS: 60..2880, omitted values use config defaults);Запуск сушки (%s | необязательный PRESET: 1..3 имеет приоритет над TEMP/MINS | необязательные TEMP: 45..85 и MINS: 60..2880, если не указаны — берутся значения из конфигурации)
+Start drying (%s | PRESET overrides TEMP/MINS | TEMP/MINS default to config);Запуск сушки (%s | PRESET имеет приоритет над TEMP/MINS | TEMP/MINS по умолчанию из конфига)
 Stop drying (%s);Остановка сушки (%s)
 thermistor;термистор
 timer drying (%s left);сушка по таймеру (осталось %s)
