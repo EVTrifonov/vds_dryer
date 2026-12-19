@@ -979,9 +979,9 @@ class VdsDryer:
             if prev_state is not None and cur_state != prev_state:
                 self._notify(self._chamber_message(
                     label,
-                    "%s (T=%d°C, humidity=%d%%)",
+                    "%s (T=%s, humidity=%d%%)",
                     self._format_chamber_state(ch),
-                    ch['temperature'],
+                    self._format_temperature_range(ch['temperature'], ch['target_temperature']),
                     ch['humidity']
                 ))
 
@@ -998,8 +998,8 @@ class VdsDryer:
 
                     self._notify(self._chamber_message(
                         label,
-                        "T=%d°C, humidity=%d%%, %s left",
-                        ch['temperature'],
+                        "T=%s, humidity=%d%%, %s left",
+                        self._format_temperature_range(ch['temperature'], ch['target_temperature']),
                         ch['humidity'],
                         self._hms(ch['remaining_min'])
                     ))

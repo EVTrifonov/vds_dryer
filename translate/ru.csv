@@ -38,7 +38,7 @@ timer drying (%s left);сушка по таймеру (осталось %s)
 unknown;неизвестно
 VDS (%s)\nStart dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS (%s)\nСтарт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
 VDS Chamber %s: %s;VDS Камера %s: %s
-VDS Chamber %s: %s (T=%d°C, humidity=%d%%);VDS Камера %s: %s (T=%d°C, влажность=%d%%)
+VDS Chamber %s: %s (T=%s, humidity=%d%%);VDS Камера %s: %s (T=%s, влажность=%d%%)
 VDS Chamber %s: %s, humidity %d%% (humidity control %s), %s;VDS Камера %s: %s, влажность %d%% (контроль %s), %s
 VDS Chamber %s: active fault (%s) — check the dryer!;VDS Камера %s: обнаружена активная ошибка (%s) — проверьте сушилку!
 VDS Chamber %s: drying paused;VDS Камера %s: сушка приостановлена
@@ -50,7 +50,7 @@ VDS Chamber %s: humidity %d%% exceeds threshold %d%% — filament drying recomme
 VDS Chamber %s: humidity control is %s;VDS Камера %s: контроль влажности %s
 VDS Chamber %s: operating time %s;VDS Камера %s: наработка %s
 VDS Chamber %s: started preset %d [T=%s, %s];VDS Камера %s: запущена сушка по пресету %d [T=%s, %s]
-VDS Chamber %s: T=%d°C, humidity=%d%%, %s left;VDS Камера %s: T=%d°C, влажность=%d%%, осталось %s
+VDS Chamber %s: T=%s, humidity=%d%%, %s left;VDS Камера %s: T=%s, влажность=%d%%, осталось %s
 VDS Dryer: connected (%s).;VDS Dryer: подключена (%s).
 VDS Dryer: connection restored (%s).;VDS Dryer: связь с сушилкой восстановлена (%s).
 VDS Dryer: dryer is disconnected or not responding.;VDS Dryer: сушилка отключена или не отвечает.
