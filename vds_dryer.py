@@ -137,6 +137,9 @@ class VdsDryer:
             return self._("%d°C → ?°C", current)
         return self._("%d°C → %d°C", current, target)
 
+    def _chamber_message(self, label, template, *args):
+        return self._("VDS Chamber %s: " + template, label, *args)
+
     def _build_macro_specs(self):
         ch_hint = self._("CHAMBER: 0/AB=Both, 1/A=Chamber A, 2/B=Chamber B")
 
@@ -977,9 +980,9 @@ class VdsDryer:
             prev_state = self._prev_state[key]
 
             if prev_state is not None and cur_state != prev_state:
-                self._notify(self._(
-                    "VDS Chamber %s: %s (T=%d°C, humidity=%d%%)",
+                self._notify(self._chamber_message(
                     label,
+                    "%s (T=%d°C, humidity=%d%%)",
                     self._format_chamber_state(ch),
                     ch['temperature'],
                     ch['humidity']
@@ -996,9 +999,9 @@ class VdsDryer:
                 if eventtime - self._last_progress_notify[key] >= interval_sec:
                     self._last_progress_notify[key] = eventtime
 
-                    self._notify(self._(
-                        "VDS Chamber %s: T=%d°C, humidity=%d%%, %s left",
+                    self._notify(self._chamber_message(
                         label,
+                        "T=%d°C, humidity=%d%%, %s left",
                         ch['temperature'],
                         ch['humidity'],
                         self._hms(ch['remaining_min'])
@@ -1008,7 +1011,7 @@ class VdsDryer:
             faults, fault_mask = self._get_chamber_faults(ch)
 
             if fault_mask != 0 and fault_mask != self._prev_faults[key]:
-                self._notify(self._("VDS Chamber %s FAULT: %s", label, ", ".join(faults)), is_error=True)
+                self._notify(self._chamber_message(label, "FAULT: %s", ", ".join(faults)), is_error=True)
 
             self._prev_faults[key] = fault_mask
 
@@ -1131,14 +1134,12 @@ class VdsDryer:
                 temp
             )
             if preset_num is None:
-                line = self._(
-                    "VDS Chamber %s: drying started [T=%s, %s]",
-                    label, temperature_range, self._hms(mins)
+                line = self._chamber_message(
+                    label, "drying started [T=%s, %s]", temperature_range, self._hms(mins)
                 )
             else:
-                line = self._(
-                    "VDS Chamber %s: started preset %d [T=%s, %s]",
-                    label, preset_num, temperature_range, self._hms(mins)
+                line = self._chamber_message(
+                    label, "started preset %d [T=%s, %s]", preset_num, temperature_range, self._hms(mins)
                 )
             lines.append(line)
         return "\n".join(lines)
@@ -1183,7 +1184,9 @@ class VdsDryer:
                 self._set_chamber_target(proto_ch, temp)
                 self._respond_async(gcmd, self._format_start_response(proto_ch, temp, mins, before_start, preset_num))
             else:
-                self._respond_async(gcmd, self._("VDS Chamber %s: failed to start preset %d (reply: %s)", label, preset_num, reply), is_error=True)
+                self._respond_async(gcmd, self._chamber_message(
+                    label, "failed to start preset %d (reply: %s)", preset_num, reply
+                ), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
@@ -1198,21 +1201,27 @@ class VdsDryer:
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
-    def _simple_chamber_cmd(self, gcmd, cmd_fmt, success_key):
+    def _simple_chamber_cmd(self, gcmd, cmd_fmt, success_template):
         proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
-        self._simple_uart_cmd(
-            gcmd,
-            cmd_fmt % proto_ch,
-            success_key,
-            "VDS: error or timeout (reply: %s)",
-            success_args=(label,)
-        )
+
+        def work():
+            ok, reply = self._exec_uart_cmd(cmd_fmt % proto_ch)
+            if ok:
+                self._respond_async(gcmd, self._chamber_message(label, success_template))
+            else:
+                self._respond_async(
+                    gcmd,
+                    self._("VDS: error or timeout (reply: %s)", reply),
+                    is_error=True
+                )
+
+        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
     def cmd_VDS_STOP(self, gcmd):
-        self._simple_chamber_cmd(gcmd, "M11 C%d", "VDS Chamber %s: drying stopped")
+        self._simple_chamber_cmd(gcmd, "M11 C%d", "drying stopped")
 
     def cmd_VDS_PAUSE(self, gcmd):
-        self._simple_chamber_cmd(gcmd, "M12 C%d", "VDS Chamber %s: drying paused")
+        self._simple_chamber_cmd(gcmd, "M12 C%d", "drying paused")
 
     def cmd_VDS_HUMIDITY_MODE(self, gcmd):
         proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
@@ -1228,14 +1237,14 @@ class VdsDryer:
                     return
 
             if not self._poll_worker(wait_for_lock=True):
-                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                self._respond_no_connection(gcmd)
                 return
 
             snapshot = self._snapshot()
             messages = []
             for chamber_label, chamber in self._selected_chambers(proto_ch, snapshot):
                 state = self._on_off(chamber['humidity_mode'])
-                msg = self._("VDS Chamber %s: humidity control is %s", chamber_label, state)
+                msg = self._chamber_message(chamber_label, "humidity control is %s", state)
                 if en == 0:
                     msg += " " + self._("(chamber stopped)")
                 messages.append(msg)
@@ -1269,11 +1278,14 @@ class VdsDryer:
             is_error=True
         )
 
+    def _respond_no_connection(self, gcmd):
+        self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+
     def _respond_no_connection_if_disconnected(self, gcmd):
         if self._poll_worker(wait_for_lock=True):
             return False
 
-        self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+        self._respond_no_connection(gcmd)
         return True
 
     def cmd_VDS_CONFIG(self, gcmd):
@@ -1284,7 +1296,7 @@ class VdsDryer:
 
         def work():
             if not self._poll_worker(wait_for_lock=True):
-                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                self._respond_no_connection(gcmd)
                 return
 
             self._fetch_firmware_version(attempts=2)
@@ -1367,7 +1379,7 @@ class VdsDryer:
 
         def work():
             if not self._poll_worker(wait_for_lock=True):
-                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                self._respond_no_connection(gcmd)
                 return
 
             snap = self._snapshot()
@@ -1376,7 +1388,7 @@ class VdsDryer:
             if not snap['data_valid']:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
                 for label, _ch in self._selected_chambers(proto_ch, snap):
-                    lines.append(self._("Chamber %s: %s", label, self._("unknown")))
+                    lines.append(self._chamber_message(label, "%s", self._("unknown")))
             else:
                 for label, ch in self._selected_chambers(proto_ch, snap):
                     humidity_mode = self._on_off(ch['humidity_mode'])
@@ -1385,9 +1397,9 @@ class VdsDryer:
                     else:
                         temperature = self._format_temperature_range(ch['temperature'], ch['target_temperature'])
 
-                    lines.append(self._(
-                        "Chamber %s: %s, humidity %d%% (humidity control %s), %s",
-                        label, temperature, ch['humidity'], humidity_mode,
+                    lines.append(self._chamber_message(
+                        label, "%s, humidity %d%% (humidity control %s), %s",
+                        temperature, ch['humidity'], humidity_mode,
                         self._format_chamber_state(ch)
                     ))
 
@@ -1400,16 +1412,16 @@ class VdsDryer:
 
         def work():
             if not self._poll_worker(wait_for_lock=True):
-                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                self._respond_no_connection(gcmd)
                 return
             snapshot = self._snapshot()
 
             if not snapshot['data_valid']:
-                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                self._respond_no_connection(gcmd)
                 return
 
             lines = [
-                self._("Chamber %s: operating time %s", label, self._hms(ch['cumulative_min']))
+                self._chamber_message(label, "operating time %s", self._hms(ch['cumulative_min']))
                 for label, ch in self._selected_chambers(proto_ch, snapshot)
             ]
 
@@ -1447,10 +1459,15 @@ class VdsDryer:
                 faults, _mask = self._get_chamber_faults(ch)
 
                 if faults:
-                    warnings.append(self._("Chamber %s: active fault (%s) — check the dryer!", label, ", ".join(faults)))
+                    warnings.append(self._chamber_message(
+                        label, "active fault (%s) — check the dryer!", ", ".join(faults)
+                    ))
 
                 if ch['humidity'] > threshold:
-                    warnings.append(self._("Chamber %s: humidity %d%% exceeds threshold %d%% — filament drying recommended.", label, ch['humidity'], threshold))
+                    warnings.append(self._chamber_message(
+                        label, "humidity %d%% exceeds threshold %d%% — filament drying recommended.",
+                        ch['humidity'], threshold
+                    ))
 
             if warnings:
                 self._respond_async(gcmd, self._("VDS Pre-print recommendation:") + "\n" + "\n".join(warnings))
@@ -1629,7 +1646,6 @@ class VdsRuntimeGCodeMacro:
         self.in_script = False
 
         self.gcode = printer.lookup_object('gcode')
-
         gcode_macro = printer.load_object(config, 'gcode_macro')
         sub_config = config.getsection('gcode_macro ' + name)
         self.template = gcode_macro.load_template(sub_config, 'gcode', script)
