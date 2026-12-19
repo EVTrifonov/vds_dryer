@@ -71,8 +71,7 @@ primary_branch: main
 | `VDS_RAW` | Отправка сырой команды (отладка) |
 | `VDS_RESET_STATS` | Сброс счётчиков наработки |
 | `VDS_SET_PRESET` | Редактирование пресета (PRESET, TEMP, MINS) |
-| `VDS_START` | Запуск сушки (CHAMBER, TEMP, MINS) |
-| `VDS_START_PRESET` | Запуск по пресету (PRESET 1–3, CHAMBER) |
+| `VDS_START` | Запуск сушки (CHAMBER; необязательные PRESET, TEMP, MINS; пресет имеет приоритет над TEMP/MINS, если TEMP/MINS не указаны — значения из конфига) |
 | `VDS_STATS` | Наработка камер (CHAMBER) |
 | `VDS_STATUS` | Полный статус |
 | `VDS_STOP` | Остановка сушки (CHAMBER) |

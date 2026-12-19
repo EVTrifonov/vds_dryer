@@ -71,8 +71,7 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 | `VDS_RAW` | Send raw command (debug) |
 | `VDS_RESET_STATS` | Reset cumulative counters |
 | `VDS_SET_PRESET` | Edit preset (PRESET, TEMP, MINS) |
-| `VDS_START` | Start drying (CHAMBER, TEMP, MINS) |
-| `VDS_START_PRESET` | Start by preset (PRESET 1–3, CHAMBER) |
+| `VDS_START` | Start drying (CHAMBER; optional PRESET, TEMP, MINS; preset overrides TEMP/MINS, omitted TEMP/MINS use config defaults) |
 | `VDS_STATS` | Show cumulative operating time (CHAMBER) |
 | `VDS_STATUS` | Show full status |
 | `VDS_STOP` | Stop drying (CHAMBER) |

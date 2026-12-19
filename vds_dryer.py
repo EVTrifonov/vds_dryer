@@ -145,18 +145,19 @@ class VdsDryer:
 
         return (
             ('VDS_START',
-             self._("Start drying (%s)", ch_hint),
+             self._(
+                 "Start drying (%s | optional PRESET: 1..3 overrides TEMP/MINS | "
+                 "optional TEMP: 45..85, MINS: 60..2880, omitted values use config defaults)",
+                 ch_hint
+             ),
              "{% set ch = params.CHAMBER|default('0') %}\n"
-             "{% set temp = params.TEMP|default(printer.vds_dryer.default_temp) %}\n"
-             "{% set mins = params.MINS|default(printer.vds_dryer.default_time) %}\n"
-             "{cmd} CHAMBER={ch} TEMP={temp} MINS={mins}",
-             COLOR_START),
-
-            ('VDS_START_PRESET',
-             self._("Start drying using preset (PRESET: 1..3 | %s)", ch_hint),
-             "{% set p = params.PRESET|default(1) %}\n"
-             "{% set ch = params.CHAMBER|default('0') %}\n"
-             "{cmd} PRESET={p} CHAMBER={ch}",
+             "{% set p = params.PRESET|default(none) %}\n"
+             "{% set temp = params.TEMP|default(none) %}\n"
+             "{% set mins = params.MINS|default(none) %}\n"
+             "{cmd} CHAMBER={ch}"
+             "{% if p is not none %} PRESET={p}{% endif %}"
+             "{% if temp is not none %} TEMP={temp}{% endif %}"
+             "{% if mins is not none %} MINS={mins}{% endif %}",
              COLOR_START),
 
             ('VDS_STOP',
@@ -1032,19 +1033,6 @@ class VdsDryer:
             categories.append({'id': cat_id, 'name': FLUIDD_CATEGORY_NAME})
             changed = True
 
-        retired_names = {
-            'vds_get_config', 'vds_set_config', 'vds_set_humidity_limits',
-            'vds_set_finish_options', 'vds_set_finish_sound', 'vds_set_finish_notify'
-        }
-        retained = []
-        for entry in stored:
-            name = str(entry.get('name', '')).lower()
-            if name in retired_names and entry.get('categoryId') == cat_id:
-                changed = True
-                continue
-            retained.append(entry)
-        stored = retained
-
         by_name = {str(m.get('name', '')).lower(): m for m in stored}
         for name, color in macro_specs:
             entry = by_name.get(name.lower())
@@ -1059,9 +1047,11 @@ class VdsDryer:
             if entry.get('name') != name:
                 entry['name'] = name
                 changed = True
+
             if entry.get('categoryId') != cat_id:
                 entry['categoryId'] = cat_id
                 changed = True
+
             if color and not entry.get('color'):
                 entry['color'] = color
                 changed = True
@@ -1146,47 +1136,40 @@ class VdsDryer:
 
     def cmd_VDS_START(self, gcmd):
         proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
-        temp, mins = self._get_temperature_arguments(gcmd)
+        preset_num = gcmd.get_int('PRESET', None, minval=PRESET_MIN, maxval=PRESET_MAX)
+        if preset_num is None:
+            temp, mins = self._get_temperature_arguments(gcmd)
 
         def work():
             self._poll_worker(wait_for_lock=True)
             before_start = self._snapshot()
-            ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
+
+            if preset_num is not None:
+                cur_cfg = self._read_m22_config()
+                if cur_cfg is None:
+                    self._respond_async(gcmd, self._("VDS: failed to read presets (M22)"), is_error=True)
+                    return
+
+                temp_field, minutes_field = PRESET_CONFIG_FIELDS[preset_num]
+                start_temp = cur_cfg[temp_field]
+                start_mins = cur_cfg[minutes_field]
+            else:
+                start_temp = temp
+                start_mins = mins
+
+            ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, start_temp, start_mins))
 
             if ok:
-                self._set_chamber_target(proto_ch, temp)
-                self._respond_async(gcmd, self._format_start_response(proto_ch, temp, mins, before_start))
+                self._set_chamber_target(proto_ch, start_temp)
+                self._respond_async(gcmd, self._format_start_response(
+                    proto_ch, start_temp, start_mins, before_start, preset_num
+                ))
+            elif preset_num is not None:
+                self._respond_async(gcmd, self._chamber_message(
+                    _label, "failed to start preset %d (reply: %s)", preset_num, reply
+                ), is_error=True)
             else:
                 self._respond_async(gcmd, self._("VDS: failed to start drying (reply: %s)", reply), is_error=True)
-
-        self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
-
-    def cmd_VDS_START_PRESET(self, gcmd):
-        preset_num = gcmd.get_int('PRESET', PRESET_MIN, minval=PRESET_MIN, maxval=PRESET_MAX)
-        proto_ch, label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
-
-        def work():
-            self._poll_worker(wait_for_lock=True)
-            before_start = self._snapshot()
-            cur_cfg = self._read_m22_config()
-
-            if cur_cfg is None:
-                self._respond_async(gcmd, self._("VDS: failed to read presets (M22)"), is_error=True)
-                return
-
-            temp_field, minutes_field = PRESET_CONFIG_FIELDS[preset_num]
-            temp = cur_cfg[temp_field]
-            mins = cur_cfg[minutes_field]
-
-            ok, reply = self._exec_uart_cmd("M10 C%d L%d S%d" % (proto_ch, temp, mins))
-
-            if ok:
-                self._set_chamber_target(proto_ch, temp)
-                self._respond_async(gcmd, self._format_start_response(proto_ch, temp, mins, before_start, preset_num))
-            else:
-                self._respond_async(gcmd, self._chamber_message(
-                    label, "failed to start preset %d (reply: %s)", preset_num, reply
-                ), is_error=True)
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
