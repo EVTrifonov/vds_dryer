@@ -18,11 +18,9 @@ TIME_MIN, TIME_MAX = 60, 2880
 HUMIDITY_MIN, HUMIDITY_MAX = 5, 95
 PRESET_MIN, PRESET_MAX = 1, 3
 
+#
 CH_A, CH_B, CH_BOTH = 0, 1, 2
 STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
-
-RESPONSE_RE = re.compile(r"(?<![A-Za-z])(?P<command>M\d+)\s+(?P<status>ok)\.")
-M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*$")
 
 # M14 status field order according to the VDS protocol (fields 1..11).
 M14_STATUS_FIELDS = (
@@ -68,6 +66,9 @@ FAULT_KEYS = (
     ('fault_fan',        "fan"),
 )
 
+RESPONSE_RE = re.compile(r"(?<![A-Za-z])(?P<command>M\d+)\s+(?P<status>ok)\.")
+M14_BLOCK_RE = re.compile(r"\s*\d+\s+A:\s*(.*?)\s+B:\s*(.*?)\s*$")
+
 MOONRAKER_URL = "http://127.0.0.1:7125"
 FLUIDD_CATEGORY_NAME = "VDS Dryer"
 FLUIDD_CATEGORY_ID = "vds-dryer-cat-01"
@@ -78,7 +79,6 @@ COLOR_PAUSE = '#ffa726'
 COLOR_INFO = '#29b6f6'
 COLOR_DEBUG = '#A5A5A5'
 COLOR_DANGER = '#d32f2f'
-
 
 # VdsDryer
 class VdsDryer:
@@ -92,14 +92,7 @@ class VdsDryer:
         self._macro_specs = self._build_macro_specs()
         self._register_commands()
         self._register_runtime_macros(config)
-
-        if self.enable_moonraker_sensors:
-            self._register_moonraker_sensors(config)
-
-        self._fluidd_synced = False
-
-        if self.sync_fluidd_category:
-            self._fluidd_synced = self._sync_fluidd_category(timeout=1.5)
+        self._register_moonraker_sensors(config)
 
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
         self.printer.register_event_handler("klippy:disconnect", self._handle_disconnect)
@@ -117,17 +110,10 @@ class VdsDryer:
         self.default_temp = config.getint('default_temp', 55, minval=TEMPERATURE_MIN, maxval=TEMPERATURE_MAX)
         self.default_time = config.getint('default_time', 240, minval=TIME_MIN, maxval=TIME_MAX)
 
-        self.enable_moonraker_sensors = config.getboolean(
-            'enable_moonraker_sensors',
-            config.getboolean('enable_virtual_sensors', True)
-        )
-
         self.tg_notify = config.getboolean('telegram_notify', True)
         self.tg_macro = config.get('telegram_macro', 'TGNOTIFY')
         self.tg_preprint_notify = config.getboolean('telegram_preprint_notify', False)
         self.tg_progress_interval = config.getint('telegram_progress_interval', 30, minval=0)
-
-        self.sync_fluidd_category = config.getboolean('sync_fluidd_category', True)
 
     def _hms(self, minutes):
         h, m = divmod(minutes, 60)
@@ -211,8 +197,8 @@ class VdsDryer:
              "{cmd}",
              COLOR_INFO),
 
-            ('VDS_REMAINING',
-             self._("Show remaining drying time (%s)", ch_hint),
+            ('VDS_STATS',
+             self._("Show cumulative operating time (%s)", ch_hint),
              "{% set ch = params.CHAMBER|default('0') %}\n"
              "{cmd} CHAMBER={ch}",
              COLOR_INFO),
@@ -511,7 +497,7 @@ class VdsDryer:
     def _parse_chamber(self, raw_val):
         val = str(raw_val).strip().upper().replace(" ", "")
 
-        if val in ('0', 'AB', 'A+B', 'BA', 'B+A', 'ALL', 'BOTH', 'ОБЕ'):
+        if val in ('0', 'AB', 'A+B', 'BA', 'B+A', 'ALL', self._("ALL"), 'BOTH', self._("BOTH")):
             return CH_BOTH, self._("Both (A+B)")
         if val in ('1', 'A', 'А'):
             return CH_A, "A"
@@ -536,7 +522,7 @@ class VdsDryer:
         mask = sum(ch[field] << i for i, (field, _label) in enumerate(FAULT_KEYS))
         return faults, mask
 
-    def _format_chamber_state(self, ch, include_cumulative=False):
+    def _format_chamber_state(self, ch):
         state = ch['state']
         remaining = self._hms(ch['remaining_min'])
 
@@ -548,9 +534,6 @@ class VdsDryer:
             text = self._("timer drying (%s left)", remaining)
         else:
             text = self._("mode %d (%s left)", state, remaining)
-
-        if include_cumulative:
-            text += " " + self._("| Operating time: %s", self._hms(ch['cumulative_min']))
 
         faults, _mask = self._get_chamber_faults(ch)
 
@@ -768,26 +751,23 @@ class VdsDryer:
 
     def _update_m22_config(self, updates):
         with self._config_lock:
-            return self._update_m22_config_locked(updates)
+            config = self._read_m22_config_locked()
+            if config is None:
+                return None, 'read'
 
-    def _update_m22_config_locked(self, updates):
-        config = self._read_m22_config_locked()
-        if config is None:
-            return None, 'read'
+            for field, value in updates.items():
+                if field not in M22_CONFIG_FIELDS:
+                    raise ValueError("unknown VDS config field: %s" % field)
+                config[field] = int(round(value))
 
-        for field, value in updates.items():
-            if field not in M22_CONFIG_FIELDS:
-                raise ValueError("unknown VDS config field: %s" % field)
-            config[field] = int(round(value))
+            if not self._send_m21_config(config):
+                return None, 'write'
 
-        if not self._send_m21_config(config):
-            return None, 'write'
+            refreshed_config = self._read_m22_config_locked()
+            if refreshed_config is None:
+                return config, 'verify'
 
-        refreshed_config = self._read_m22_config_locked()
-        if refreshed_config is None:
-            return config, 'verify'
-
-        return refreshed_config, None
+            return refreshed_config, None
 
     def _handle_ready(self):
         self._run_async(self._init_hardware_and_ui)
@@ -820,13 +800,11 @@ class VdsDryer:
 
         self._notify(msg)
 
-        if self.sync_fluidd_category and not self._fluidd_synced:
-            for _ in range(5):
-                if self._sync_fluidd_category(timeout=2.0):
-                    self._fluidd_synced = True
-                    break
-
-                time.sleep(2.0)
+        for _ in range(5):
+            if self._sync_fluidd_category(timeout=2.0):
+                self._fluidd_synced = True
+                break
+            time.sleep(2.0)
 
         self.reactor.register_async_callback(lambda et: self._start_poll_timer())
 
@@ -1026,7 +1004,6 @@ class VdsDryer:
                     ))
 
             self._prev_state[key] = cur_state
-
             faults, fault_mask = self._get_chamber_faults(ch)
 
             if fault_mask != 0 and fault_mask != self._prev_faults[key]:
@@ -1041,7 +1018,6 @@ class VdsDryer:
 
         categories = [dict(c) for c in cfg.get('categories', []) if isinstance(c, dict)]
         stored = [dict(m) for m in cfg.get('stored', []) if isinstance(m, dict)]
-
         changed = False
 
         cat_id = next((c.get('id') for c in categories
@@ -1066,10 +1042,8 @@ class VdsDryer:
         stored = retained
 
         by_name = {str(m.get('name', '')).lower(): m for m in stored}
-
         for name, color in macro_specs:
             entry = by_name.get(name.lower())
-
             if entry is None:
                 entry = {'name': name, 'visible': True, 'categoryId': cat_id}
                 if color:
@@ -1081,36 +1055,31 @@ class VdsDryer:
             if entry.get('name') != name:
                 entry['name'] = name
                 changed = True
-
             if entry.get('categoryId') != cat_id:
                 entry['categoryId'] = cat_id
                 changed = True
-
             if color and not entry.get('color'):
                 entry['color'] = color
                 changed = True
 
         cfg['categories'] = categories
         cfg['stored'] = stored
-
         return cfg, changed
 
     def _sync_fluidd_category(self, timeout=1.5):
         macro_specs = [
             (name, rest[0] if rest else None)
-            for name, _d, _b, *rest in self._macro_specs
+            for name, _description, _body, *rest in self._macro_specs
         ]
 
         try:
             url = "%s/server/database/item?namespace=fluidd&key=macros" % MOONRAKER_URL
-
-            req = urllib.request.Request(url, method='GET')
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+            request = urllib.request.Request(url, method='GET')
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.loads(response.read().decode('utf-8'))
                 current = data.get('result', {}).get('value') or {}
 
             merged, changed = self._merge_fluidd_macros(current, macro_specs)
-
             if not changed:
                 logging.debug("VDS Dryer: Fluidd category already up to date")
                 return True
@@ -1120,20 +1089,17 @@ class VdsDryer:
                 'key': 'macros',
                 'value': merged,
             }).encode('utf-8')
-
-            req = urllib.request.Request(
+            request = urllib.request.Request(
                 "%s/server/database/item" % MOONRAKER_URL,
                 data=post_data,
                 headers={'Content-Type': 'application/json'},
                 method='POST'
             )
-
-            urllib.request.urlopen(req, timeout=timeout).close()
+            urllib.request.urlopen(request, timeout=timeout).close()
             logging.info("VDS Dryer: category '%s' synced with Fluidd", FLUIDD_CATEGORY_NAME)
             return True
-
-        except Exception as e:
-            logging.debug("VDS Dryer: Fluidd sync failed: %s", e)
+        except Exception as error:
+            logging.debug("VDS Dryer: Fluidd sync failed: %s", error)
             return False
 
     def _handle_disconnect(self):
@@ -1422,11 +1388,13 @@ class VdsDryer:
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
-    def cmd_VDS_REMAINING(self, gcmd):
+    def cmd_VDS_STATS(self, gcmd):
         proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
 
         def work():
-            self._poll_worker()
+            if not self._poll_worker(wait_for_lock=True):
+                self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
+                return
             snapshot = self._snapshot()
 
             if not snapshot['data_valid']:
@@ -1434,7 +1402,7 @@ class VdsDryer:
                 return
 
             lines = [
-                self._("Chamber %s: %s", label, self._format_chamber_state(ch, include_cumulative=True))
+                self._("Chamber %s: operating time %s", label, self._hms(ch['cumulative_min']))
                 for label, ch in self._selected_chambers(proto_ch, snapshot)
             ]
 
@@ -1528,7 +1496,7 @@ class VdsDryer:
         )
 
 
-# Translation helper
+#
 class VdsTranslator:
     def __init__(self, lang='en'):
         self.lang = (lang or 'en').strip().lower()

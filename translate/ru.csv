@@ -8,11 +8,14 @@
 ?°C → %d°C;?°C → %d°C
 ?°C → ?°C;?°C → ?°C
 [FAULT: %s];[ОШИБКА: %s]
+ALL;ВСЕ
+BOTH;ОБЕ
 Both (A+B);Обе камеры (A+B)
 Chamber %s: %s;Камера %s: %s
 Chamber %s: %s, humidity %d%% (humidity control %s), %s;Камера %s: %s, влажность %d%% (контроль %s), %s
 Chamber %s: active fault (%s) — check the dryer!;Камера %s: обнаружена активная ошибка (%s) — проверьте сушилку!
 Chamber %s: humidity %d%% exceeds threshold %d%% — filament drying recommended.;Камера %s: влажность %d%% превышает порог %d%% — рекомендуется просушить филамент.
+Chamber %s: operating time %s;Камера %s: наработка %s
 CHAMBER: 0/AB=Both, 1/A=Chamber A, 2/B=Chamber B;CHAMBER: 0/AB=Обе, 1/A=Камера A, 2/B=Камера B
 Edit built-in preset (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880);Изменить встроенный пресет (PRESET: 1..3 | TEMP: 45..85 | MINS: 60..2880)
 fan;вентилятор
@@ -30,9 +33,9 @@ Pre-print humidity check (%s);Проверка влажности перед п�
 Reset dryer operating time counters;Сбросить счетчики наработки сушилки
 Reset dryer to factory defaults (CONFIRM=YES);Сброс сушилки к заводским настройкам (CONFIRM=YES)
 Send raw command and show response (debug);Отправить сырую команду и показать ответ (отладка)
+Show cumulative operating time (%s);Показать наработку (%s)
 Show current dryer status;Показать текущий статус сушилки
 Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1);Просмотр или настройка конфигурации сушилки (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)
-Show remaining drying time (%s);Показать оставшееся время сушки (%s)
 Start drying (%s);Запуск сушки (%s)
 Start drying using preset (PRESET: 1..3 | %s);Запуск сушки по пресету (PRESET: 1..3 | %s)
 Stop drying (%s);Остановка сушки (%s)
@@ -80,4 +83,3 @@ VDS: operating counters cleared;VDS: счетчики наработки сбр�
 VDS: preset %d saved (%d°C, %s);VDS: пресет %d сохранён (%d°C, %s)
 VDS: too many concurrent operations, try again later.;VDS: слишком много одновременных операций, повторите позже.
 WARNING: chamber data not received (check M14 response format);ВНИМАНИЕ: данные камер не получены (проверьте формат ответа M14)
-| Operating time: %s;| Наработка: %s
