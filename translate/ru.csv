@@ -34,7 +34,7 @@ Reset dryer operating time counters;Сбросить счетчики нараб
 Reset dryer to factory defaults (CONFIRM=YES);Сброс сушилки к заводским настройкам (CONFIRM=YES)
 Send raw command and show response (debug);Отправить сырую команду и показать ответ (отладка)
 Show cumulative operating time (%s);Показать наработку (%s)
-Show current dryer status;Показать текущий статус сушилки
+Show current dryer status (%s);Показать текущий статус сушилки (%s)
 Show or set dryer config (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1);Просмотр или настройка конфигурации сушилки (THRESHOLD/TARGET: 5..95, SOUND/NOTIFY: 0/1)
 Start drying (%s);Запуск сушки (%s)
 Start drying using preset (PRESET: 1..3 | %s);Запуск сушки по пресету (PRESET: 1..3 | %s)
@@ -42,7 +42,6 @@ Stop drying (%s);Остановка сушки (%s)
 thermistor;термистор
 timer drying (%s left);сушка по таймеру (осталось %s)
 unknown;неизвестно
-VDS (%s);VDS (%s)
 VDS Chamber %s FAULT: %s;VDS Камера %s: ОШИБКА: %s
 VDS Chamber %s: %s (T=%d°C, humidity=%d%%);VDS Камера %s: %s (T=%d°C, влажность=%d%%)
 VDS Chamber %s: drying paused;VDS Камера %s: сушка приостановлена
@@ -52,7 +51,7 @@ VDS Chamber %s: failed to start preset %d (reply: %s);VDS Камера %s: ош�
 VDS Chamber %s: humidity control is %s;VDS Камера %s: контроль влажности %s
 VDS Chamber %s: started preset %d [T=%s, %s];VDS Камера %s: запущена сушка по пресету %d [T=%s, %s]
 VDS Chamber %s: T=%d°C, humidity=%d%%, %s left;VDS Камера %s: T=%d°C, влажность=%d%%, осталось %s
-VDS Config:\nStart dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS Конфигурация:\nСтарт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
+VDS (%s)\nStart dehumidification: %d%%, target: %d%%\nFinish sound: %s | Notify sound: %s\nPreset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s;VDS (%s)\nСтарт осушения: %d%%, целевая: %d%%\nЗвук окончания: %s | Звук уведомления: %s\nПресет 1: %d°C/%s | Пресет 2: %d°C/%s | Пресет 3: %d°C/%s
 VDS Dryer: connected (%s).;VDS Dryer: подключена (%s).
 VDS Dryer: connection restored (%s).;VDS Dryer: связь с сушилкой восстановлена (%s).
 VDS Dryer: dryer is disconnected or not responding.;VDS Dryer: сушилка отключена или не отвечает.

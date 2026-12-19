@@ -30,3 +30,4 @@ for KLIPPER_DIR in \
 done
 
 echo "VDS Dryer: setup complete"
+echo "REBOOT" >/tmp/printer

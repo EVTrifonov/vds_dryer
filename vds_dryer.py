@@ -193,8 +193,9 @@ class VdsDryer:
              "{cmd} PRESET={p} TEMP={t} MINS={m}"),
 
             ('VDS_STATUS',
-             self._("Show current dryer status"),
-             "{cmd}",
+             self._("Show current dryer status (%s)", ch_hint),
+             "{% set ch = params.CHAMBER|default('0') %}\n"
+             "{cmd} CHAMBER={ch}",
              COLOR_INFO),
 
             ('VDS_STATS',
@@ -1244,10 +1245,11 @@ class VdsDryer:
 
     def _format_config(self, config):
         return self._(
-            "VDS Config:\n"
+            "VDS (%s)\n"
             "Start dehumidification: %d%%, target: %d%%\n"
             "Finish sound: %s | Notify sound: %s\n"
             "Preset 1: %d°C/%s | Preset 2: %d°C/%s | Preset 3: %d°C/%s",
+            self.firmware_version,
             config['dehumidification_threshold'],
             config['target_humidity'],
             self._on_off(config['finish_sound_enabled']),
@@ -1284,6 +1286,8 @@ class VdsDryer:
             if not self._poll_worker(wait_for_lock=True):
                 self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
                 return
+
+            self._fetch_firmware_version(attempts=2)
 
             changes = {
                 field: value
@@ -1356,22 +1360,22 @@ class VdsDryer:
         )
 
     def cmd_VDS_STATUS(self, gcmd):
+        proto_ch, _label = self._parse_chamber(gcmd.get('CHAMBER', '0'))
+
         def work():
             if not self._poll_worker(wait_for_lock=True):
                 self._respond_async(gcmd, self._("VDS: no connection to dryer"), is_error=True)
                 return
 
-            self._fetch_firmware_version(attempts=2)
-
             snap = self._snapshot()
-            lines = [self._("VDS (%s)", self.firmware_version)]
+            lines = []
 
             if not snap['data_valid']:
                 lines.append(self._("WARNING: chamber data not received (check M14 response format)"))
-                for label, _ch in self._selected_chambers(CH_BOTH, snap):
+                for label, _ch in self._selected_chambers(proto_ch, snap):
                     lines.append(self._("Chamber %s: %s", label, self._("unknown")))
             else:
-                for label, ch in self._selected_chambers(CH_BOTH, snap):
+                for label, ch in self._selected_chambers(proto_ch, snap):
                     humidity_mode = self._on_off(ch['humidity_mode'])
                     if ch['state'] == STATE_OFF:
                         temperature = self._("%d°C", ch['temperature'])
