@@ -13,11 +13,10 @@ import time
 import urllib.request
 
 #
-TEMP_MIN, TEMP_MAX = 45, 85
+TEMPERATURE_MIN, TEMPERATURE_MAX = 45, 85
 TIME_MIN, TIME_MAX = 60, 2880
-HUM_MIN, HUM_MAX = 5, 95
+HUMIDITY_MIN, HUMIDITY_MAX = 5, 95
 PRESET_MIN, PRESET_MAX = 1, 3
-SENSOR_MIN_TEMP, SENSOR_MAX_TEMP = -50.0, 200.0
 
 CH_A, CH_B, CH_BOTH = 0, 1, 2
 STATE_OFF, STATE_HUMIDITY, STATE_TIMER = 0, 1, 2
@@ -69,8 +68,6 @@ FAULT_KEYS = (
     ('fault_fan',        "fan"),
 )
 
-CHAMBERS = (('a', 'A'), ('b', 'B'))
-
 MOONRAKER_URL = "http://127.0.0.1:7125"
 FLUIDD_CATEGORY_NAME = "VDS Dryer"
 FLUIDD_CATEGORY_ID = "vds-dryer-cat-01"
@@ -117,7 +114,7 @@ class VdsDryer:
         self.poll_interval = config.getfloat('poll_interval', 5.0, minval=1.0)
         self.timeout = config.getfloat('timeout', 2.0, minval=0.5)
 
-        self.default_temp = config.getint('default_temp', 55, minval=TEMP_MIN, maxval=TEMP_MAX)
+        self.default_temp = config.getint('default_temp', 55, minval=TEMPERATURE_MIN, maxval=TEMPERATURE_MAX)
         self.default_time = config.getint('default_time', 240, minval=TIME_MIN, maxval=TIME_MAX)
 
         self.enable_moonraker_sensors = config.getboolean(
@@ -353,14 +350,14 @@ class VdsDryer:
         for key, display_name in (('a', 'VDS_Chamber_A'), ('b', 'VDS_Chamber_B')):
             sensor = VdsVirtualSensor(display_name)
             self.temperature_sensors[key] = sensor
-            heaters.add_sensor_factory(display_name, lambda cfg, s=sensor: s)
+            heaters.add_sensor_factory(sensor.name, lambda cfg, s=sensor: s)
 
-            section = 'temperature_sensor ' + display_name
+            section = 'temperature_sensor ' + sensor.name
             if not fileconfig.has_section(section):
                 fileconfig.add_section(section)
-                fileconfig.set(section, 'sensor_type', display_name)
-                fileconfig.set(section, 'min_temp', str(int(SENSOR_MIN_TEMP)))
-                fileconfig.set(section, 'max_temp', str(int(SENSOR_MAX_TEMP)))
+                fileconfig.set(section, 'sensor_type', sensor.name)
+                fileconfig.set(section, 'min_temp', str(int(sensor.min_temp)))
+                fileconfig.set(section, 'max_temp', str(int(sensor.max_temp)))
                 self.printer.load_object(config, section)
 
             humidity_object = VdsMoonrakerHumidityObject(self, key, display_name)
@@ -878,6 +875,7 @@ class VdsDryer:
                         attempt + 1,
                         reply
                     )
+
                     with self._state_lock:
                         if connection_generation != self._connection_generation:
                             return False
@@ -994,7 +992,7 @@ class VdsDryer:
         return True
 
     def _check_events_and_notify(self, eventtime, chambers):
-        for key, label in CHAMBERS:
+        for key, label in (('a', 'A'), ('b', 'B')):
             ch = chambers[key]
             cur_state = ch['state']
             prev_state = self._prev_state[key]
@@ -1147,7 +1145,7 @@ class VdsDryer:
         self._clear_virtual_sensors()
 
     def _get_temperature_arguments(self, gcmd):
-        temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMP_MIN, maxval=TEMP_MAX)
+        temp = gcmd.get_int('TEMP', self.default_temp, minval=TEMPERATURE_MIN, maxval=TEMPERATURE_MAX)
         mins = gcmd.get_int('MINS', self.default_time, minval=TIME_MIN, maxval=TIME_MAX)
         return temp, mins
 
@@ -1311,8 +1309,8 @@ class VdsDryer:
         return True
 
     def cmd_VDS_CONFIG(self, gcmd):
-        threshold = gcmd.get_int('THRESHOLD', None, minval=HUM_MIN, maxval=HUM_MAX)
-        target = gcmd.get_int('TARGET', None, minval=HUM_MIN, maxval=HUM_MAX)
+        threshold = gcmd.get_int('THRESHOLD', None, minval=HUMIDITY_MIN, maxval=HUMIDITY_MAX)
+        target = gcmd.get_int('TARGET', None, minval=HUMIDITY_MIN, maxval=HUMIDITY_MAX)
         sound = gcmd.get_int('SOUND', None, minval=0, maxval=1)
         notify = gcmd.get_int('NOTIFY', None, minval=0, maxval=1)
 
@@ -1579,10 +1577,9 @@ class VdsVirtualSensor:
         self.temp = 0.0
         self.humidity = 0.0
         self.available = False
-        self.min_temp = SENSOR_MIN_TEMP
-        self.max_temp = SENSOR_MAX_TEMP
         self._callback = None
         self._status_patched = set()
+        self.setup_minmax(-50.0, 200.0)
 
     def setup_minmax(self, min_temp, max_temp):
         self.min_temp = min_temp
@@ -1629,13 +1626,10 @@ class VdsVirtualSensor:
 
 class VdsMoonrakerHumidityObject:
     """Expose VDS temperature and humidity in Moonraker's environmental format."""
-
-    OBJECT_TYPE = 'bme280'
-
     def __init__(self, dryer, chamber_key, sensor_name):
         self.dryer = dryer
         self.chamber_key = 'chamber_' + chamber_key
-        self.moonraker_obj = '%s %s' % (self.OBJECT_TYPE, sensor_name)
+        self.moonraker_obj = '%s %s' % ('bme280', sensor_name)
 
     def get_status(self, eventtime):
         snapshot = self.dryer._snapshot()
