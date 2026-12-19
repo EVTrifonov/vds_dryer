@@ -138,6 +138,13 @@ class VdsDryer:
             return self._("%d°C → ?°C", current)
         return self._("%d°C → %d°C", current, target)
 
+    def _format_chamber_temperature(self, chamber):
+        if chamber['state'] == STATE_OFF:
+            return self._("%d°C", chamber['temperature'])
+        return self._format_temperature_range(
+            chamber['temperature'], chamber['target_temperature']
+        )
+
     def _chamber_message(self, label, template, *args):
         return self._("VDS Chamber %s: " + template, label, *args)
 
@@ -983,7 +990,7 @@ class VdsDryer:
                     label,
                     "%s (T=%s, humidity=%d%%)",
                     self._format_chamber_state(ch),
-                    self._format_temperature_range(ch['temperature'], ch['target_temperature']),
+                    self._format_chamber_temperature(ch),
                     ch['humidity']
                 ))
 
@@ -1001,7 +1008,7 @@ class VdsDryer:
                     self._notify(self._chamber_message(
                         label,
                         "T=%s, humidity=%d%%, %s left",
-                        self._format_temperature_range(ch['temperature'], ch['target_temperature']),
+                        self._format_chamber_temperature(ch),
                         ch['humidity'],
                         self._hms(ch['remaining_min'])
                     ))
@@ -1373,10 +1380,7 @@ class VdsDryer:
             else:
                 for label, ch in self._selected_chambers(proto_ch, snap):
                     humidity_mode = self._on_off(ch['humidity_mode'])
-                    if ch['state'] == STATE_OFF:
-                        temperature = self._("%d°C", ch['temperature'])
-                    else:
-                        temperature = self._format_temperature_range(ch['temperature'], ch['target_temperature'])
+                    temperature = self._format_chamber_temperature(ch)
 
                     lines.append(self._chamber_message(
                         label, "%s, humidity %d%% (humidity control %s), %s",
