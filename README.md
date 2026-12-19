@@ -47,35 +47,35 @@ Edit `mod_data/plugins/vds_dryer/vds_dryer.cfg` (or override in `printer.cfg`):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `serial` | `/dev/ttyS3` | UART port |
 | `baud` | `115200` | Baud rate |
-| `poll_interval` | `5.0` | Status poll interval (seconds) |
-| `timeout` | `2.0` | UART timeout (seconds) |
 | `default_temp` | `55` | Default drying temperature (°C, 45–85) |
 | `default_time` | `240` | Default drying time (minutes, 60–2880) |
-| `telegram_notify` | `True` | Send Telegram notifications |
+| `poll_interval` | `5.0` | Status poll interval (seconds) |
+| `serial` | `/dev/ttyS3` | UART port |
 | `telegram_macro` | `TGNOTIFY` | Notification macro name |
+| `telegram_notify` | `True` | Send Telegram notifications |
 | `telegram_preprint_notify` | `False` | Send pre-print warning to Telegram |
 | `telegram_progress_interval` | `30` | Progress notification interval (minutes, 0=off) |
+| `timeout` | `2.0` | UART timeout (seconds) |
 
 ## Macros
 
 | Macro |  Description |
-|-------|-------------|
+|-------|--------------|
+| `VDS_CHECK_PREPRINT` | Pre-print humidity check (CHAMBER) |
+| `VDS_CONFIG` | Show or set config (THRESHOLD, TARGET, SOUND, NOTIFY) |
+| `VDS_FACTORY_RESET` | Factory reset (CONFIRM=YES) |
+| `VDS_FAN` | Control fans (ENABLE 0/1) |
+| `VDS_HUMIDITY_MODE` | Show or set auto-dehumidification (CHAMBER, optional ENABLE) |
+| `VDS_PAUSE` | Pause drying (CHAMBER) |
+| `VDS_RAW` | Send raw command (debug) |
+| `VDS_RESET_STATS` | Reset cumulative counters |
+| `VDS_SET_PRESET` | Edit preset (PRESET, TEMP, MINS) |
 | `VDS_START` | Start drying (CHAMBER, TEMP, MINS) |
 | `VDS_START_PRESET` | Start by preset (PRESET 1–3, CHAMBER) |
-| `VDS_STOP` | Stop drying (CHAMBER) |
-| `VDS_PAUSE` | Pause drying (CHAMBER) |
-| `VDS_HUMIDITY_MODE` | Show or set auto-dehumidification (CHAMBER, optional ENABLE) |
-| `VDS_CONFIG` | Show or set config (THRESHOLD, TARGET, SOUND, NOTIFY) |
-| `VDS_SET_PRESET` | Edit preset (PRESET, TEMP, MINS) |
-| `VDS_STATUS` | Show full status |
 | `VDS_STATS` | Show cumulative operating time (CHAMBER) |
-| `VDS_CHECK_PREPRINT` | Pre-print humidity check (CHAMBER) |
-| `VDS_CLEAR_COUNTERS` | Reset cumulative counters |
-| `VDS_FAN` | Control fans (ENABLE 0/1) |
-| `VDS_RAW` | Send raw command (debug) |
-| `VDS_FACTORY_RESET` | Factory reset (CONFIRM=YES) |
+| `VDS_STATUS` | Show full status |
+| `VDS_STOP` | Stop drying (CHAMBER) |
 
 `CHAMBER`: `0` or `AB` = both, `1` or `A` = chamber A, `2` or `B` = chamber B.
 

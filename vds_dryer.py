@@ -210,7 +210,7 @@ class VdsDryer:
              "{cmd} CHAMBER={ch}",
              COLOR_INFO),
 
-            ('VDS_CLEAR_COUNTERS',
+            ('VDS_RESET_STATS',
              self._("Reset dryer operating time counters"),
              "{cmd}",
              COLOR_PAUSE),
@@ -1354,7 +1354,7 @@ class VdsDryer:
 
         self._run_async(work, on_error=lambda m: self._respond_async(gcmd, m, is_error=True))
 
-    def cmd_VDS_CLEAR_COUNTERS(self, gcmd):
+    def cmd_VDS_RESET_STATS(self, gcmd):
         self._simple_uart_cmd(
             gcmd,
             "M15",

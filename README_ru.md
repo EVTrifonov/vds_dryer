@@ -46,36 +46,36 @@ primary_branch: main
 Редактируйте `mod_data/plugins/vds_dryer/vds_dryer.cfg` (или переопределите в `printer.cfg`):
 
 | Параметр | По умолчанию | Описание |
-|----------|-------------|----------|
-| `serial` | `/dev/ttyS3` | Порт UART |
+|----------|--------------|----------|
 | `baud` | `115200` | Скорость порта |
-| `poll_interval` | `5.0` | Интервал опроса статуса (секунды) |
-| `timeout` | `2.0` | Таймаут UART (секунды) |
 | `default_temp` | `55` | Температура сушки по умолчанию (°C, 45–85) |
 | `default_time` | `240` | Время сушки по умолчанию (минуты, 60–2880) |
-| `telegram_notify` | `True` | Отправлять уведомления в Telegram |
+| `poll_interval` | `5.0` | Интервал опроса статуса (секунды) |
+| `serial` | `/dev/ttyS3` | Порт UART |
 | `telegram_macro` | `TGNOTIFY` | Имя макроса уведомлений |
+| `telegram_notify` | `True` | Отправлять уведомления в Telegram |
 | `telegram_preprint_notify` | `False` | Отправлять предупреждение перед печатью в Telegram |
 | `telegram_progress_interval` | `30` | Интервал уведомлений о прогрессе (минуты, 0=выкл) |
+| `timeout` | `2.0` | Таймаут UART (секунды) |
 
 ## Макросы
 
 | Макрос | Описание |
 |--------|----------|
+| `VDS_CHECK_PREPRINT` | Проверка влажности перед печатью (CHAMBER) |
+| `VDS_CONFIG` | Просмотр или настройка конфигурации (THRESHOLD, TARGET, SOUND, NOTIFY) |
+| `VDS_FACTORY_RESET` | Заводской сброс (CONFIRM=YES) |
+| `VDS_FAN` | Управление вентиляторами (ENABLE 0/1) |
+| `VDS_HUMIDITY_MODE` | Просмотр или настройка авто-осушения (CHAMBER, необязательный ENABLE) |
+| `VDS_PAUSE` | Пауза сушки (CHAMBER) |
+| `VDS_RAW` | Отправка сырой команды (отладка) |
+| `VDS_RESET_STATS` | Сброс счётчиков наработки |
+| `VDS_SET_PRESET` | Редактирование пресета (PRESET, TEMP, MINS) |
 | `VDS_START` | Запуск сушки (CHAMBER, TEMP, MINS) |
 | `VDS_START_PRESET` | Запуск по пресету (PRESET 1–3, CHAMBER) |
-| `VDS_STOP` | Остановка сушки (CHAMBER) |
-| `VDS_PAUSE` | Пауза сушки (CHAMBER) |
-| `VDS_HUMIDITY_MODE` | Просмотр или настройка авто-осушения (CHAMBER, необязательный ENABLE) |
-| `VDS_CONFIG` | Просмотр или настройка конфигурации (THRESHOLD, TARGET, SOUND, NOTIFY) |
-| `VDS_SET_PRESET` | Редактирование пресета (PRESET, TEMP, MINS) |
-| `VDS_STATUS` | Полный статус |
 | `VDS_STATS` | Наработка камер (CHAMBER) |
-| `VDS_CHECK_PREPRINT` | Проверка влажности перед печатью (CHAMBER) |
-| `VDS_CLEAR_COUNTERS` | Сброс счётчиков наработки |
-| `VDS_FAN` | Управление вентиляторами (ENABLE 0/1) |
-| `VDS_RAW` | Отправка сырой команды (отладка) |
-| `VDS_FACTORY_RESET` | Заводской сброс (CONFIRM=YES) |
+| `VDS_STATUS` | Полный статус |
+| `VDS_STOP` | Остановка сушки (CHAMBER) |
 
 `CHAMBER`: `0` или `AB` = обе камеры, `1` или `A` = камера A, `2` или `B` = камера B.
 
