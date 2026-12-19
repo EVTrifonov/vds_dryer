@@ -213,7 +213,7 @@ class VdsDryer:
             ('VDS_RESET_STATS',
              self._("Reset dryer operating time counters"),
              "{cmd}",
-             COLOR_PAUSE),
+             COLOR_DANGER),
 
             ('VDS_FAN',
              self._("Fan control (ENABLE: 0/1)"),
